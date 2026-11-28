@@ -450,3 +450,29 @@ fn patterns_on_the_command_line() {
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(err.contains("whole segment"), "{err}");
 }
+
+#[test]
+fn version_shows_release_commit_and_build_date() {
+    let e = Env::new();
+    let v = e.ok(&["-v"]);
+    // `-v`, `-V` and `--version` all print the same line.
+    assert_eq!(e.ok(&["-V"]), v);
+    assert_eq!(e.ok(&["--version"]), v);
+
+    // cork 0.1.0 (abc1234, 2026-11-29), or (abc1234-dirty, ...), or just
+    // the date when built without git.
+    let line = v.trim();
+    let rest = line
+        .strip_prefix(&format!("cork {} (", env!("CARGO_PKG_VERSION")))
+        .unwrap_or_else(|| panic!("unexpected version line: {line}"));
+    let inner = rest.strip_suffix(')').unwrap();
+    let date = inner.rsplit(", ").next().unwrap();
+    let parts: Vec<&str> = date.split('-').collect();
+    assert_eq!(parts.len(), 3, "date in {line}");
+    assert!(parts.iter().all(|p| p.chars().all(|c| c.is_ascii_digit())));
+    assert_eq!((parts[0].len(), parts[1].len(), parts[2].len()), (4, 2, 2));
+    if let Some((commit, _)) = inner.split_once(", ") {
+        let hash = commit.strip_suffix("-dirty").unwrap_or(commit);
+        assert!(hash.len() >= 7 && hash.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+}

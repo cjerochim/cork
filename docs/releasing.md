@@ -32,6 +32,8 @@ Cork already has three version numbers. This plan changes only the first.
 
 So `0.2.0` and `0.3.0` can both speak API version 1. The CLI already errors on a different API version and only warns on a different server version (HANDOFF 8.4), which is the right behaviour for this scheme.
 
+`cork -v` (also `-V`, `--version`) prints the release version plus the commit and build date baked in by `crates/cork-cli/build.rs`, for example `cork 0.1.0 (abc1234, 2026-11-29)`. A build with uncommitted changes shows `abc1234-dirty`; a build without git (from crates.io) shows only the date. Release builds from the tag get the tag's commit. `SOURCE_DATE_EPOCH` fixes the date for reproducible builds.
+
 ### 1.2 One version for every crate
 
 All crates already share `version.workspace = true`. Keep it that way: every crate in the workspace is released together, at the same version, from the same tag. That keeps `cork-cli 0.3.0` always paired with `cork-core 0.3.0`, and needs only one tag per release (`v0.3.0`).
