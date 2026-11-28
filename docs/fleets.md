@@ -21,13 +21,16 @@ command = ["claude", "-p", "Do the Cork task in $CORK_TASK_TEXT", "--model", "so
 tier = 2        # 1 is the weakest; a model also covers every tier below its own
 cost = 3        # relative, for choosing the cheapest model and for reports
 keywords = ["rust", "docs"]
+usage = "claude-json"   # optional: read cost and tokens from the command's output (HANDOFF 21.5)
 ```
 
 Cork looks for the catalog in this order:
 
 1. `--models FILE`, or `CORK_MODELS`.
-2. The catalog named by the fleet config: `--config FILE`, `CORK_WORKERS`, or `~/.config/cork/workers.toml`.
-3. `~/.config/cork/models.toml` (or `.json`).
+2. The catalog named by the fleet config: `--config FILE`, `CORK_WORKERS`, `./workers.toml` in the current folder, or `~/.config/cork/workers.toml`.
+3. `./models.toml` in the current folder, then `~/.config/cork/models.toml` (or `.json`).
+
+`cork init` writes a starter `workers.toml`, `models.toml` and `cork-skill.md` in the current folder (`--global` for `~/.config/cork`). Its dummy pool runs as soon as it is written; its Haiku and Sonnet pools are there, commented out (HANDOFF 21.3).
 
 Rules the catalog enforces:
 
@@ -90,7 +93,7 @@ cork wait work/ --label parent=$F --type TaskCompleted --type TaskFailed --type 
 
 ## Running a fleet
 
-`workers.toml` says which pools run on this machine. It lives at `~/.config/cork/workers.toml`, or comes from `--config FILE` or `CORK_WORKERS`. A `.json` file in the same shape works too.
+`workers.toml` says which pools run on this machine. It comes from `--config FILE`, `CORK_WORKERS`, `./workers.toml` in the current folder, or `~/.config/cork/workers.toml`, in that order. A `.json` file in the same shape works too.
 
 ```toml
 [fleet]
@@ -107,6 +110,7 @@ max = 10
 lease = "10m"
 max_runtime = "2h"
 # command = [...]          # override the model's; {model} and {pool} are filled in
+# usage = "claude-json"    # override the model's usage parser
 # keywords = ["docs"]      # narrow what this pool takes
 # env = { KEY = "v" }      # added to the command's environment
 # cwd = "../repo"          # relative to this file

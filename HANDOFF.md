@@ -14,6 +14,8 @@ Read this file first. Then start at "Milestone 1".
 
 **Added 2026-11-28, built:** the board view, a live read-only web UI at `/ui/`, opened with `cork inspect`: a column board with light and dark themes (20). Direction and the four answers in 20.11 signed off by Chris on 2026-11-28.
 
+**Added 2026-11-28, built:** getting started on one machine: `cork init`, `cork serve --detach`, `status` and `stop`, `localhost` links, a fleet's current folder, and `usage` on models and pools (21). Agreed with Chris on 2026-11-28 after his first local run.
+
 **Added 2026-11-27, planned, not built:** task dependencies and the `waiting` state, in the core (6.8). Signed off by Chris on 2026-11-27, including both decisions in 6.8.10.
 
 ---
@@ -1662,3 +1664,75 @@ Chris accepted all four on 2026-11-28.
 3. **Done column:** today's completed tasks only (local midnight in the browser).
 4. **Release:** the board ships as `0.3.0`. Server mode moves to `0.4.0` (docs/releasing.md 2).
 
+## 21. Getting started on one machine
+
+**Status:** agreed with Chris on 2026-11-28, after his first local run. Built.
+
+Chris's first local run needed three windows, two hand-written TOML files and a long `claude -p` line, and a fleet of real agents could not report its cost. This section makes the first run short: install, `cork init`, `cork serve --detach`, `cork workers up`.
+
+### 21.1 Links say `localhost`
+
+The daemon still listens on `127.0.0.1` only, and its Host check already accepts `localhost` (10). What changes is what it prints: `cork serve`, `cork serve status` and `cork inspect` show `http://localhost:<port>`. The address in `daemon.json`, which clients use to connect, stays `127.0.0.1`, so a machine whose `localhost` resolves to `::1` first still connects at once. A remote `CORK_URL` is printed as it is.
+
+### 21.2 The daemon in the background
+
+`cork serve` stays in the foreground, as before. The same shape as `cork workers` controls it:
+
+| Command | What it does | Exit |
+| --- | --- | --- |
+| `cork serve [--port N]` | Run here, in the foreground. Ctrl-C or `SIGTERM` stops it. | 0 |
+| `cork serve --detach [--port N]` | Start in the background, logging to `<home>/serve.log`. Waits until the daemon answers, then prints its link and process id. If one is already running, says so and starts nothing. | 0, or 1 if it did not answer within 5 s |
+| `cork serve status` | Says whether the daemon is running, with its link, port, process id and database. `--json` too. | 0 running, 1 not running |
+| `cork serve stop` | Sends `SIGTERM` and waits up to 10 s for it to exit. Nothing running is not an error. | 0, or 1 if it is still running |
+
+- `--port` and `CORK_PORT` work as before. The port a daemon took is in `daemon.json`, so every other command finds it.
+- `daemon.json` gains `pid`, the daemon's process id, written at start. A daemon from before this has none; `status` still reports it, and `stop` says to stop it by hand.
+- `stop` only signals a process when the daemon at `daemon.json`'s address answers `/health`, so a stale `pid` from a dead daemon is never signalled.
+- Auto-start (8.4) is unchanged: any command still starts a daemon when none answers. `--detach` is the same start, done on purpose.
+- Stopping is safe at any time (8.5): running wrappers wait for the daemon, and every live lease gets one lease of grace at the next start.
+
+### 21.3 `cork init`
+
+```bash
+cork init            # in the current folder
+cork init --global   # in <home> (~/.config/cork), for every folder on this machine
+cork init --force    # overwrite files that are already there
+```
+
+It writes three files and prints what to run next:
+
+| File | What is in it |
+| --- | --- |
+| `workers.toml` | A fleet named after the folder. One pool, `dummy`, switched on: 2 workers on `work/`. Pools for Haiku and Sonnet, written out with comments but commented out. |
+| `models.toml` | The keywords `general`, `code` and `docs`, and three models: `dummy` (a shell command that waits 2 s and reports a made-up cost of $0.01), `haiku` and `sonnet` (Claude Code with `--output-format json`, a spending cap per task, the worker skill, and `usage = "claude-json"`). Every field has a comment. |
+| `cork-skill.md` | The worker skill (`skills/cork/SKILL.md`), the copy built into this `cork`, so it always matches the binary. The Claude commands pass it with `--append-system-prompt`. |
+
+- It never overwrites a file without `--force`. If any of the three exists, it writes none, names the ones in the way, and exits 2.
+- The files it writes load cleanly: `cork workers up` straight after `cork init` runs the dummy pool and costs nothing. A test checks this.
+- Going real is one edit: comment out the dummy pool and uncomment a Claude pool.
+
+### 21.4 A fleet in the current folder
+
+A fleet config is now looked for in this order: `--config FILE`, `CORK_WORKERS`, **`./workers.toml` (or `.json`) in the current folder**, then `<home>/workers.toml`. The model catalog, when no fleet config names one, is looked for the same way: `--models`, `CORK_MODELS`, `./models.toml`, then `<home>/models.toml`. So in a folder where `cork init` ran, `cork workers up` needs no flags. One setup per project, with `--global` for one per machine.
+
+### 21.5 `usage` on models and pools
+
+`tasks run --usage claude-json` (18.2) could not be used under a fleet, so a fleet of Claude workers reported no cost. Now a model, or a pool, names the parser:
+
+```toml
+[model.sonnet]
+command = ["sh", "-c", "exec claude -p ... --output-format json"]
+usage = "claude-json"      # the supervisor runs `tasks run --usage claude-json`
+```
+
+- A pool's `usage` overrides its model's, the same way a pool's `command` does. A pool that overrides `command` keeps the model's `usage` unless it sets its own.
+- The only parser is `claude-json`. Another name is refused when the file is loaded, with the list of known ones.
+- A change of `usage` is a change of the workers' shape, so `reload` drains and replaces them (16.5).
+
+### 21.6 Done when
+
+1. `cork init` then `cork workers up` in an empty folder runs the dummy pool to completion on a few tasks, with no flags. `cork stats` shows their made-up cost.
+2. `cork init` refuses to overwrite, and `--force` overwrites.
+3. `cork serve --detach`, `status` and `stop` work in that order, and `status` exits 1 after `stop`.
+4. A fleet whose model sets `usage = "claude-json"`, run with a dummy command that prints Claude Code's JSON, shows that cost in `cork stats`. No test runs a real agent.
+5. `cork inspect --no-open` and `cork serve status` print `localhost` links.

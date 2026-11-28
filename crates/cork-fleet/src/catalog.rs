@@ -31,6 +31,22 @@ pub struct Model {
     /// Dollars per million tokens, for estimating cost when the agent does
     /// not report it (18.2).
     pub price: Option<Price>,
+    /// The usage parser the wrapper reads the command's output with (21.5).
+    pub usage: Option<String>,
+}
+
+/// The parsers `tasks run --usage` knows (18.2).
+pub const USAGE_PARSERS: &[&str] = &["claude-json"];
+
+/// Refuse a usage parser `tasks run` would not know.
+pub fn check_usage(owner: &str, u: &Option<String>) -> Result<(), String> {
+    match u {
+        Some(u) if !USAGE_PARSERS.contains(&u.as_str()) => Err(format!(
+            "{owner}: unknown usage parser `{u}`; known: {}",
+            USAGE_PARSERS.join(", ")
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// `[model.<name>.price]`: dollars per million tokens. The real bill is the
@@ -123,6 +139,7 @@ struct RawModel {
     #[serde(default)]
     keywords: Vec<String>,
     price: Option<Price>,
+    usage: Option<String>,
 }
 
 fn one() -> u32 {
@@ -215,6 +232,7 @@ impl Catalog {
             if m.command.is_empty() || m.command[0].is_empty() {
                 return Err(format!("model `{name}` needs a command"));
             }
+            check_usage(&format!("model `{name}`"), &m.usage)?;
             if m.tier == 0 {
                 return Err(format!("model `{name}`: tier starts at 1"));
             }
@@ -257,6 +275,7 @@ impl Catalog {
                     cost: m.cost,
                     keywords,
                     price: m.price,
+                    usage: m.usage,
                 },
             );
         }

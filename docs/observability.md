@@ -23,6 +23,8 @@ cork tasks run --ready work/ --usage claude-json -- \
   claude -p "Do the Cork task in \$CORK_TASK_TEXT" --output-format json
 ```
 
+Under a fleet, set `usage = "claude-json"` on the model in `models.toml` (or on a pool), and the supervisor passes `--usage claude-json` for you (HANDOFF 21.5).
+
 The wrapper parses the final JSON object Claude Code prints: total cost, tokens summed over every model, turns, the model that did most of the work, and a per-model breakdown. The `result` text becomes the task's result, so results stay readable. If the command also writes `$CORK_RESULT` or `$CORK_USAGE`, those files win.
 
 Just before it settles, the wrapper posts **one reply per attempt** in the task's thread, labelled `usage=attempt`. Its `data` holds the agent's fields plus:

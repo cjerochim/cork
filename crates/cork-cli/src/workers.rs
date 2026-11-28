@@ -13,8 +13,8 @@ fn usage(msg: impl Into<String>) -> ClientError {
     ClientError::new("usage", msg)
 }
 
-/// Where the fleet config is: `--config`, `CORK_WORKERS`, or
-/// `<CORK_HOME>/workers.toml` (or `.json`) if it exists.
+/// Where the fleet config is: `--config`, `CORK_WORKERS`, `./workers.toml`
+/// (or `.json`) in the current folder, or `<CORK_HOME>/workers.toml` (21.4).
 pub fn find_config(home: &Path, flag: Option<&Path>) -> Option<PathBuf> {
     if let Some(p) = flag {
         return Some(p.to_path_buf());
@@ -22,10 +22,15 @@ pub fn find_config(home: &Path, flag: Option<&Path>) -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("CORK_WORKERS").filter(|p| !p.is_empty()) {
         return Some(PathBuf::from(p));
     }
-    ["workers.toml", "workers.json"]
+    find_here_or_home(home, &["workers.toml", "workers.json"])
+}
+
+/// The first of `names` in the current folder, else in `home`.
+fn find_here_or_home(home: &Path, names: &[&str]) -> Option<PathBuf> {
+    [Path::new("."), home]
         .iter()
-        .map(|f| home.join(f))
-        .find(|p| p.exists())
+        .flat_map(|d| names.iter().map(move |f| d.join(f)))
+        .find(|p| p.is_file())
 }
 
 /// The catalog and, when there is one, the fleet config that names it.
@@ -54,16 +59,12 @@ pub fn load(
         (Some(m), _) => Catalog::load(m).map_err(usage)?,
         (None, Some(f)) => f.catalog.clone(),
         (None, None) => {
-            let p = ["models.toml", "models.json"]
-                .iter()
-                .map(|f| home.join(f))
-                .find(|p| p.exists())
-                .ok_or_else(|| {
-                    usage(format!(
-                        "no model catalog: pass --models FILE, set CORK_MODELS, or write {}",
-                        home.join("models.toml").display()
-                    ))
-                })?;
+            let p = find_here_or_home(home, &["models.toml", "models.json"]).ok_or_else(|| {
+                usage(format!(
+                    "no model catalog: pass --models FILE, set CORK_MODELS, run `cork init`, or write {}",
+                    home.join("models.toml").display()
+                ))
+            })?;
             Catalog::load(&p).map_err(usage)?
         }
     };
@@ -307,7 +308,7 @@ pub async fn matches(
 pub async fn up(home: &Path, config: Option<&Path>, detach: bool) -> Result<i32, ClientError> {
     let path = find_config(home, config).ok_or_else(|| {
         usage(format!(
-            "no fleet config: pass --config FILE, set CORK_WORKERS, or write {}",
+            "no fleet config here: run `cork init`, pass --config FILE, set CORK_WORKERS, or write {}",
             home.join("workers.toml").display()
         ))
     })?;

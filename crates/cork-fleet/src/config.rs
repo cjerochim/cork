@@ -1,7 +1,7 @@
 //! The fleet on one machine, `workers.toml` (HANDOFF 16.2): which pools run
 //! here, on which model, how many, and over which channels.
 
-use crate::catalog::{Catalog, Model, check_name, is_json, tier_keywords};
+use crate::catalog::{Catalog, Model, check_name, check_usage, is_json, tier_keywords};
 use cork_core::channel::ChannelSelector;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -38,6 +38,7 @@ struct RawPool {
     lease: Option<String>,
     max_runtime: Option<String>,
     command: Option<Vec<String>>,
+    usage: Option<String>,
     keywords: Option<Vec<String>>,
     #[serde(default)]
     env: BTreeMap<String, String>,
@@ -85,6 +86,9 @@ pub struct Pool {
     pub max_runtime: Option<Duration>,
     /// The command to run, `{model}` and `{pool}` filled in.
     pub command: Vec<String>,
+    /// The usage parser for the command's output: the pool's, else the
+    /// model's (21.5).
+    pub usage: Option<String>,
     /// What this pool covers: its (maybe narrowed) keywords and its tiers.
     pub covers: BTreeSet<String>,
     pub env: BTreeMap<String, String>,
@@ -111,6 +115,7 @@ impl Pool {
 
     pub fn same_workers(&self, other: &Pool) -> bool {
         self.worker_shape() == other.worker_shape()
+            && self.usage == other.usage
             && self.lease == other.lease
             && self.max_runtime == other.max_runtime
     }
@@ -261,6 +266,8 @@ fn build_pool(
     if command.is_empty() || command[0].is_empty() {
         return Err(format!("pool `{name}`: empty command"));
     }
+    check_usage(&format!("pool `{name}`"), &p.usage)?;
+    let usage = p.usage.clone().or_else(|| model.usage.clone());
     let dur = |what: &str, s: &Option<String>| -> Result<Option<Duration>, String> {
         s.as_deref()
             .map(|s| parse_duration(s).map_err(|e| format!("pool `{name}`: {what}: {e}")))
@@ -295,6 +302,7 @@ fn build_pool(
         lease: dur("lease", &p.lease)?,
         max_runtime: dur("max_runtime", &p.max_runtime)?,
         command,
+        usage,
         covers,
         env: p.env,
         cwd: p.cwd.map(|c| dir.join(c)),
@@ -385,6 +393,29 @@ command = ["claude", "--model", "{model}", "--pool={pool}"]
             f.pools["lead"].command,
             vec!["claude", "--model", "opus", "--pool=lead"]
         );
+    }
+
+    #[test]
+    fn usage_comes_from_the_pool_else_the_model() {
+        let m =
+            "[model.a]\ncommand = [\"x\"]\nusage = \"claude-json\"\n[model.b]\ncommand = [\"y\"]\n";
+        let w = |extra: &str| {
+            format!(
+                "[fleet]\nname = \"dev\"\nmodels = \"m\"\n[pool.p]\nmodel = \"a\"\nselect = \"work/\"\ncommand = [\"z\"]\n[pool.q]\nmodel = \"b\"\nselect = \"work/\"\n{extra}"
+            )
+        };
+        let f = Fleet::parse(&w(""), m).unwrap();
+        // A pool that overrides the command keeps its model's usage.
+        assert_eq!(f.pools["p"].usage.as_deref(), Some("claude-json"));
+        assert_eq!(f.pools["q"].usage, None);
+        let g = Fleet::parse(&w("usage = \"claude-json\"\n"), m).unwrap();
+        assert_eq!(g.pools["q"].usage.as_deref(), Some("claude-json"));
+        // A change of usage replaces the workers on reload.
+        assert!(!f.pools["q"].same_workers(&g.pools["q"]));
+        let e = Fleet::parse(&w("usage = \"nope\"\n"), m).unwrap_err();
+        assert!(e.contains("pool `q`: unknown usage parser `nope`"), "{e}");
+        let e = Catalog::parse_toml("[model.a]\ncommand = [\"x\"]\nusage = \"nope\"").unwrap_err();
+        assert!(e.contains("model `a`: unknown usage parser"), "{e}");
     }
 
     #[test]
