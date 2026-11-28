@@ -1569,7 +1569,13 @@ A task that has been replaced (`replaces`) shows a small "retried as T-x" link i
 
 **Sidebar:** board name and live dot; Board, Events, Workers and Cost pages; each pool with how many of its workers are busy ("2/3 busy"); Closed counts; today's spend and the cost per finished task.
 
-**Top bar:** the board name, a Board, List or Timeline switch (only Board in this version), filters for pool and channel, "Hide done", and the theme button.
+**Top bar:** the board name, a Board, List or Timeline switch, filters for pool and channel, "Hide done", and the theme button. The chosen view is remembered.
+
+**Task ids:** a card shows the short id as a chip; clicking it copies the full id, ready for `cork tasks cancel <id>`. The task panel shows the full id with a copy button.
+
+**List:** every task as one row, grouped by state in the order a person acts: needs you, in progress, ready, waiting, done, failed, canceled. Columns: id, title, channel, worker, updated, cost. A header click sorts inside each group. Same filters as the board.
+
+**Timeline:** a lane per worker and a bar for each time a worker held a task, from claim to the event that ended it. Colour says how it ended: working, done, failed, asked a question (striped for the time it waited on a person, until answered), or let go (released, lease ran out, canceled). A "now" line, zoom of 1h, 2h, 6h or 24h, a hover card with times and cost, and a click opens the task. Tasks not started yet show as counts below. The runs are folded from the same events as everything else.
 
 **Event strip:** the last two events in plain words ("rust-2 completed Trim export memory"), with their positions, and the daemon address and head position on the right.
 
@@ -1634,7 +1640,6 @@ Everything comes from routes that exist today, plus one optional route:
 ### 20.8 Not in this version
 
 - Buttons that change anything: answer, reassign, unblock, cancel, reopen. They are drawn disabled. They come later through the normal routes with a write session (14.3).
-- The List and Timeline views. The switch is there; only Board works.
 - Dragging cards between columns. State changes only come from events.
 - Phones. The page should load on a phone and scroll its columns sideways, but it is designed for a laptop screen.
 - More than one board, and server mode.

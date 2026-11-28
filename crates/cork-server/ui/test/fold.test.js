@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fold, empty, apply, head, short } from '../state.js';
-import { columns, closed, pools, card, sentence, colour, list } from '../columns.js';
+import { columns, closed, pools, card, sentence, colour, list, timeline } from '../columns.js';
 
 const here = new URL('.', import.meta.url);
 const log = (name) =>
@@ -188,4 +188,31 @@ test('the list sorts inside groups and hides done on request', () => {
   assert.deepEqual(ready, [...ready].sort((a, b) => a.localeCompare(b)));
   assert.ok(!list(s, { hideDone: true }).some((g) => g.state === 'completed'));
   assert.ok(list(s, { sort: 'nonsense' }).length, 'unknown sort falls back');
+});
+
+test('runs record each time a worker held a task, and how it ended', () => {
+  const s = fold(log('every-type.jsonl'));
+  const outcomes = (title) => byTitle(s, title).runs.map((r) => r.outcome);
+  assert.deepEqual(outcomes('Claim, renew, complete'), ['completed']);
+  assert.deepEqual(outcomes('Released, then lease ends'), ['released', 'expired']);
+  assert.deepEqual(outcomes('Fails'), ['failed']);
+  assert.deepEqual(outcomes('The retry'), ['running']);
+  const asked = byTitle(s, 'Blocked, then unblocked').runs[0];
+  assert.equal(asked.outcome, 'blocked');
+  assert.ok(asked.wait_end >= asked.end, 'the answer closes the wait');
+});
+
+test('the timeline has a lane per worker with a bar per run', () => {
+  const s = fold(log('every-type.jsonl'));
+  const last = Math.max(...[...s.tasks.values()].map((t) => t.updated_at));
+  const tl = timeline(s, { now: last + 1000, span: '1h' });
+  const lanes = Object.fromEntries(tl.lanes.map((l) => [l.profile, l.bars.map((b) => b.outcome).sort()]));
+  assert.deepEqual(lanes['rust-2'], ['expired', 'released']);
+  assert.deepEqual(lanes['docs-1'], ['blocked']);
+  assert.ok(tl.lanes.every((l) => l.bars.every((b) => b.left >= 0 && b.left + b.width <= 100.5)));
+  assert.equal(tl.lanes[0].pool, 'rust', 'known pools come first');
+  assert.ok(tl.marks.length >= 5);
+  const far = timeline(s, { now: last + 48 * 3_600_000, span: '1h' });
+  const left = far.lanes.flatMap((l) => l.bars.map((b) => b.outcome));
+  assert.deepEqual(left, ['running'], 'finished runs fall out of the window; the one still running stays');
 });
