@@ -100,6 +100,88 @@ function column(c, m) {
   ${cards}${more}${empty}</div>`;
 }
 
+// The Board / List / Timeline switch. A view not built yet stays greyed out.
+const VIEWS = [['board', 'Board'], ['list', 'List'], ['timeline', 'Timeline']];
+function views(m) {
+  return VIEWS.map(([k, label, off]) => off
+    ? `<button disabled role="tab" title="Not in this version">${label}</button>`
+    : `<button class="${m.ui.view === k ? 'on' : ''}" role="tab" aria-selected="${m.ui.view === k}" data-act="view" data-page="${k}">${label}</button>`).join('');
+}
+
+// The List view: one row per task, grouped by state (columns.js list()).
+function listView(m) {
+  const cur = m.fields.find((f) => f.key === m.ui.sort && f.sort) || m.fields.find((f) => f.default);
+  const head = m.fields.map((f) => {
+    const cls = `lc-${f.key}${f === cur ? ' on' : ''}`;
+    return f.sort
+      ? `<button class="${cls}" data-act="sort" data-page="${f.key}" aria-sort="${f === cur ? f.dir : 'none'}">${h(f.label)}${f === cur ? (f.dir === 'ascending' ? ' ↑' : ' ↓') : ''}</button>`
+      : `<span class="${cls}">${h(f.label)}</span>`;
+  }).join('');
+  if (!m.list.length) return `<div class="list-view"><div class="lrow lhead">${head}</div><div class="empty">No tasks match</div></div>`;
+  const groups = m.list.map((g) => {
+    const rows = g.rows.map((r) => {
+      const sel = m.ui.panel?.kind === 'task' && m.ui.panel.id === r.id ? ' sel' : '';
+      return `<div class="lrow ${h(r.state)}${sel}" data-act="open" data-id="${h(r.id)}" tabindex="0" role="button" aria-label="${h(r.title)}, ${h(r.state)}">
+  <span class="lc-id">${idChip(r.id, r.short)}</span>
+  <span class="lc-title">${icon(r.state)}<span class="t">${h(r.title)}</span>${r.waits_on.length ? `<span class="note${r.stuck ? ' bad' : ''}">${line('dep', 11)}${h(r.waits_on.join(', '))}</span>` : ''}</span>
+  <span class="lc-channel"><span class="chan"><span class="pdot ${m.colour(r.pool)}"></span>${h(r.channel)}</span></span>
+  <span class="lc-worker">${r.worker ? `${avatar(r.worker, m.colour(r.pool))}<span>${h(r.worker)}</span>` : '<span class="muted">–</span>'}</span>
+  <span class="lc-updated">${ago(r.updated_at, m.now)}</span>
+  <span class="lc-cost num">${r.cost > 0 ? money(r.cost) : '<span class="muted">–</span>'}</span>
+</div>`;
+    }).join('');
+    return `<div class="lgroup"><div class="lgroup-head">${icon(g.state)}${h(g.title)}<span class="n">${g.count}</span></div>${rows}</div>`;
+  }).join('');
+  return `<div class="list-view"><div class="lrow lhead">${head}</div>${groups}</div>`;
+}
+
+// The Timeline view (columns.js timeline()). Positions are percentages in
+// data attributes; place() sets them through CSSOM, as the CSP wants.
+const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+const dur = (ms) => (ms < 3_600_000 ? `${Math.max(1, Math.round(ms / 60_000))}m` : `${(ms / 3_600_000).toFixed(1)}h`);
+const LEGEND = [['o-run', 'Working'], ['o-done', 'Done'], ['o-failed', 'Failed'], ['o-asked', 'Waiting on you'], ['o-letgo', 'Let go']];
+
+function bar(b, m) {
+  const sel = m.ui.panel?.kind === 'task' && m.ui.panel.id === b.id ? ' sel' : '';
+  const ran = (b.end ?? m.now) - b.start;
+  const rows = [
+    ['Started', clock(b.start)],
+    [b.end ? 'Ran for' : 'Running', `${dur(ran)}${b.end ? ` · ${b.words}` : ''}`],
+    b.outcome === 'blocked' && [b.wait_end ? 'Waited on you' : 'Waiting on you', dur((b.wait_end ?? m.now) - b.end)],
+    b.retry_of && ['Retry of', `<span class="mono">${h(b.retry_of)}</span>`],
+    b.cost > 0 && ['Cost', money(b.cost)],
+  ].filter(Boolean).map(([k, v]) => `<div class="r"><span>${k}</span><b>${v}</b></div>`).join('');
+  const work = b.outcome === 'blocked' ? `<i class="work" data-w="${(b.work * 100).toFixed(2)}"></i>` : '';
+  const flip = b.left > 62 ? ' flip' : '';
+  return `<div class="bw${flip}" data-x="${b.left.toFixed(3)}" data-w="${b.width.toFixed(3)}">
+  <div class="bar ${b.cls}${sel}" data-act="open" data-id="${h(b.id)}" role="button" tabindex="0" aria-label="${h(b.title)}, ${h(b.words)}">${work}<span class="bl"><span class="mono">${h(b.short)}</span> ${h(b.title)}</span></div>
+  <div class="tip" role="tooltip"><div class="mono muted">${h(b.short)}</div><div class="tt">${h(b.title)}</div>${rows}</div>
+</div>`;
+}
+
+function timelineView(m) {
+  const tl = m.timeline;
+  const spans = m.spans.map((x) => `<button class="${x.key === tl.span ? 'on' : ''}" data-act="span" data-page="${x.key}">${x.key}</button>`).join('');
+  const legend = LEGEND.map(([c, w]) => `<span class="lg"><i class="${c}"></i>${w}</span>`).join('');
+  // A time mark right next to "now" would sit under its badge: drop its label.
+  const marks = tl.marks.map((k) => `<div class="tk" data-x="${k.left.toFixed(3)}">${Math.abs(k.left - tl.now) < 5 ? '' : `<span>${clock(k.at)}</span>`}</div>`).join('');
+  const grid = tl.marks.map((k) => `<div class="g" data-x="${k.left.toFixed(3)}"></div>`).join('');
+  const lanes = tl.lanes.map((l) => `<div class="lane"><div class="who">${avatar(l.profile, m.colour(l.pool))}<span class="nm">${h(l.profile)}</span><span class="pl">${h(l.pool || 'pool unknown')}</span></div><div class="track">${l.bars.map((b) => bar(b, m)).join('')}</div></div>`).join('');
+  const none = tl.lanes.length ? '' : '<div class="empty tl-empty">No worker held a task in this window</div>';
+  const pills = [tl.ready && `<span class="pill">${icon('ready')}${tl.ready} ready</span>`, tl.waiting && `<span class="pill">${icon('waiting')}${tl.waiting} waiting on tasks</span>`].filter(Boolean).join('');
+  return `<div class="tl">
+<div class="tl-bar"><span class="seg">${spans}</span><span class="range">${clock(tl.start)} to ${clock(tl.end)}</span><span class="legend">${legend}</span></div>
+<div class="axis"><div class="ticks">${marks}</div></div>
+<div class="lanes"><div class="grid">${grid}<div class="now" data-x="${tl.now.toFixed(3)}"><span>now</span></div></div>${lanes}${none}</div>
+${pills ? `<div class="unsched">Not started yet: ${pills}</div>` : ''}
+</div>`;
+}
+
+function place(root) {
+  for (const el of root.querySelectorAll('[data-x]')) el.style.left = el.dataset.x + '%';
+  for (const el of root.querySelectorAll('[data-w]')) el.style.width = el.dataset.w + '%';
+}
+
 function nav(m) {
   const items = [['board', 'Board'], ['events', 'Events'], ['workers', 'Workers'], ['cost', 'Cost']];
   const open = m.ui.panel?.kind;
@@ -252,11 +334,18 @@ export function render(m) {
   set('closed', closed(m));
   set('spend', spend(m));
   set('filters', filters(m));
+  set('views', views(m));
 
   const board = $('board');
   const focused = document.activeElement?.closest?.('.card')?.dataset.id;
   const before = still() ? null : rects(board);
-  const changed = set('board', m.columns.map((c) => column(c, m)).join(''));
+  board.classList.toggle('as-list', m.ui.view === 'list');
+  board.classList.toggle('as-timeline', m.ui.view === 'timeline');
+  const html = m.ui.view === 'list' ? listView(m)
+    : m.ui.view === 'timeline' ? timelineView(m)
+    : m.columns.map((c) => column(c, m)).join('');
+  const changed = set('board', html);
+  if (changed && m.ui.view === 'timeline') place(board);
   tick(m.now);
   if (changed && before) {
     for (const el of board.querySelectorAll('.card[data-id]')) {
@@ -364,6 +453,11 @@ export function bind(dispatch) {
   $('theme').addEventListener('click', () => dispatch({ type: 'theme' }));
   document.addEventListener('keydown', (ev) => {
     if (ev.key === 'Escape') dispatch({ type: 'close' });
+    const row = ev.target.closest?.('.lrow[data-act], .bar[data-act]');
+    if (row && ev.target === row && (ev.key === 'Enter' || ev.key === ' ')) {
+      ev.preventDefault();
+      dispatch({ type: 'open', id: row.dataset.id });
+    }
   });
   const board = $('board');
   board.addEventListener('mouseover', (ev) => {

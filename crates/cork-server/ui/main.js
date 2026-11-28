@@ -2,7 +2,7 @@
 // the stream, and redraw from state. The page only reads.
 
 import { empty, apply, short } from './state.js';
-import { columns, closed, pools, channels, card, colour, sentence, startOfDay, reverse } from './columns.js';
+import { columns, list, LIST_FIELDS, timeline, SPANS, closed, pools, channels, card, colour, sentence, startOfDay, reverse } from './columns.js';
 import { render, gate, bind, highlight, tick } from './render.js';
 
 const API = '/v1';
@@ -19,6 +19,9 @@ let ui = {
   pool: null,
   channel: null,
   hideDone: remembered('cork.hideDone') === '1',
+  view: remembered('cork.view') || 'board', // 'board' | 'list' | 'timeline'
+  span: remembered('cork.span'), // a SPANS key; null is the default
+  sort: remembered('cork.sort'), // a LIST_FIELDS key; null is the default
 };
 let who = null;
 let stats = null;
@@ -111,7 +114,7 @@ function signedOut(title) {
 // The view model: everything render() draws, derived from state and ui.
 function model() {
   const t = now();
-  const view = { now: t, dayStart: startOfDay(t), pool: ui.pool, channel: ui.channel, hideDone: ui.hideDone };
+  const view = { now: t, dayStart: startOfDay(t), pool: ui.pool, channel: ui.channel, hideDone: ui.hideDone, sort: ui.sort, span: ui.span };
   const rev = reverse(s);
   const busy = new Set();
   for (const x of s.tasks.values()) if (x.state === 'claimed' && x.claim) busy.add(x.claim.profile);
@@ -119,7 +122,11 @@ function model() {
   return {
     ui, now: t, dark, live, liveText, stats, hover,
     board: who?.board, head: s.head,
-    columns: columns(s, view),
+    columns: ui.view === 'board' ? columns(s, view) : [],
+    list: ui.view === 'list' ? list(s, view) : [],
+    fields: LIST_FIELDS,
+    timeline: ui.view === 'timeline' ? timeline(s, view) : null,
+    spans: SPANS,
     closed: closed(s, view),
     pools: pools(s),
     channels: channels(s),
@@ -159,6 +166,9 @@ function dispatch(a) {
     case 'filter-pool': ui = { ...ui, pool: a.value }; break;
     case 'filter-channel': ui = { ...ui, channel: a.value }; break;
     case 'hide-done': ui = { ...ui, hideDone: !ui.hideDone }; remember('cork.hideDone', ui.hideDone ? '1' : null); break;
+    case 'view': ui = { ...ui, view: a.page }; remember('cork.view', a.page === 'board' ? null : a.page); break;
+    case 'span': ui = { ...ui, span: a.page }; remember('cork.span', a.page); break;
+    case 'sort': ui = { ...ui, sort: a.page }; remember('cork.sort', a.page); break;
     case 'theme': {
       const dark = ui.theme ? ui.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
       ui = { ...ui, theme: dark ? 'light' : 'dark' };
@@ -202,6 +212,10 @@ async function main() {
   setInterval(() => {
     if (document.visibilityState === 'visible') tick(now());
   }, 1000);
+  // The Timeline slides with the clock; a few seconds is smooth enough.
+  setInterval(() => {
+    if (document.visibilityState === 'visible' && ui.view === 'timeline') draw();
+  }, 5000);
 }
 
 main();

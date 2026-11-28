@@ -47,6 +47,10 @@ function blank(id) {
     completed_by: null,
     cost: 0,
     history: [], // { position, type, at, actor }
+    // Each time a worker held it, for the Timeline: { profile, start, end,
+    // outcome, wait_end }. end is null while it runs; wait_end is when a
+    // question was answered (null while it waits on a person).
+    runs: [],
   };
 }
 
@@ -107,15 +111,18 @@ export function apply(s, e) {
         expires_at: d.expires_at,
       };
       seen(s, t.claim.profile, e.at);
+      t.runs.push({ profile: t.claim.profile, start: e.at, end: null, outcome: 'running', wait_end: null });
       break;
     case 'LeaseRenewed':
       if (t.claim) t.claim.expires_at = d.expires_at;
       break;
     case 'LeaseExpired':
+      endRun(t, e.at, 'expired');
       t.claim = null;
       t.state = 'ready';
       break;
     case 'TaskReleased':
+      endRun(t, e.at, 'released');
       t.claim = null;
       t.state = 'ready';
       t.attempts = Math.max(0, t.attempts - 1);
@@ -123,10 +130,12 @@ export function apply(s, e) {
     case 'TaskCompleted':
       t.completed_by = t.claim ? t.claim.profile : null;
       t.completed_at = e.at;
+      endRun(t, e.at, 'completed');
       t.claim = null;
       t.state = 'completed';
       break;
     case 'TaskFailed':
+      endRun(t, e.at, 'failed');
       t.claim = null;
       t.state = 'failed';
       t.reason = d.reason || null;
@@ -134,20 +143,26 @@ export function apply(s, e) {
     case 'TaskBlocked':
       t.asked_by = t.claim ? t.claim.profile : e.actor;
       t.asked_at = e.at;
+      endRun(t, e.at, 'blocked');
       t.claim = null;
       t.state = 'blocked';
       t.question = d.question || '';
       break;
-    case 'TaskUnblocked':
+    case 'TaskUnblocked': {
+      const r = t.runs.at(-1);
+      if (r && r.outcome === 'blocked' && r.wait_end === null) r.wait_end = e.at;
       t.state = 'ready';
       break;
+    }
     case 'TaskCanceled':
+      endRun(t, e.at, 'canceled');
       t.claim = null;
       t.state = 'canceled';
       t.reason = d.reason || null;
       break;
     case 'TaskReplaced':
       t.replaced_by = d.by;
+      endRun(t, e.at, 'canceled');
       t.claim = null;
       if (t.state !== 'failed' && t.state !== 'canceled') t.state = 'canceled';
       break;
@@ -170,6 +185,17 @@ export function apply(s, e) {
       break;
   }
   return s;
+}
+
+// Close the run in progress, if any.
+function endRun(t, at, outcome) {
+  const r = t.runs.at(-1);
+  if (r && r.end === null) {
+    r.end = at;
+    r.outcome = outcome;
+  } else if (r && r.outcome === 'blocked' && r.wait_end === null) {
+    r.wait_end = at; // canceled while it waited on a person
+  }
 }
 
 function message(s, e) {

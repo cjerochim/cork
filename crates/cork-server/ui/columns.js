@@ -63,6 +63,106 @@ export function columns(s, view = {}) {
   });
 }
 
+// The List view (HANDOFF 20): every task as one row, grouped by state in
+// the order a person acts on them. `sort` on a field names how a click on
+// its header orders the rows inside each group.
+export const LIST_GROUPS = [
+  { state: 'blocked', title: 'Needs you' },
+  { state: 'claimed', title: 'In progress' },
+  { state: 'ready', title: 'Ready' },
+  { state: 'waiting', title: 'Waiting on tasks' },
+  { state: 'completed', title: 'Done' },
+  { state: 'failed', title: 'Failed' },
+  { state: 'canceled', title: 'Canceled' },
+];
+
+const text = (f) => (a, b) => String(f(a) ?? '').localeCompare(String(f(b) ?? '')) || a.created_position - b.created_position;
+export const LIST_FIELDS = [
+  { key: 'id', label: 'ID' },
+  { key: 'title', label: 'Title', dir: 'ascending', sort: text((t) => t.title) },
+  { key: 'channel', label: 'Channel', dir: 'ascending', sort: text((t) => t.channel) },
+  { key: 'worker', label: 'Worker', dir: 'ascending', sort: text((t) => t.worker) },
+  { key: 'updated', label: 'Updated', dir: 'descending', sort: by((t) => -t.updated_at), default: true },
+  { key: 'cost', label: 'Cost', dir: 'descending', sort: by((t) => -(t.cost || 0)) },
+];
+
+// The groups with their rows. `view.sort` is a LIST_FIELDS key; unknown
+// keys fall back to the default.
+export function list(s, view = {}) {
+  const now = view.now ?? Date.now();
+  const rev = reverse(s);
+  const field = LIST_FIELDS.find((f) => f.sort && f.key === view.sort) || LIST_FIELDS.find((f) => f.default);
+  return LIST_GROUPS.filter((g) => !(view.hideDone && g.state === 'completed')).map((g) => {
+    const rows = [...s.tasks.values()]
+      .filter((t) => t.state === g.state && wanted(s, t, view))
+      .map((t) => ({ ...card(s, t, now, rev), updated_at: t.updated_at, created_position: t.created_position }))
+      .sort(field.sort);
+    return { ...g, count: rows.length, rows };
+  }).filter((g) => g.count);
+}
+
+// The Timeline view: a lane per worker, a bar per time a worker held a
+// task. SPANS are the zoom levels; `step` is the gap between time marks.
+export const SPANS = [
+  { key: '1h', ms: 3_600_000, step: 600_000 },
+  { key: '2h', ms: 7_200_000, step: 900_000, default: true },
+  { key: '6h', ms: 21_600_000, step: 3_600_000 },
+  { key: '24h', ms: 86_400_000, step: 3 * 3_600_000 },
+];
+
+// How each way a run ended is drawn and named.
+export const OUTCOMES = {
+  running: { cls: 'o-run', words: 'working' },
+  completed: { cls: 'o-done', words: 'done' },
+  failed: { cls: 'o-failed', words: 'failed' },
+  blocked: { cls: 'o-asked', words: 'asked a question' },
+  released: { cls: 'o-letgo', words: 'let it go' },
+  expired: { cls: 'o-letgo', words: 'lease ran out' },
+  canceled: { cls: 'o-letgo', words: 'canceled' },
+};
+
+export function timeline(s, view = {}) {
+  const now = view.now ?? Date.now();
+  const span = SPANS.find((x) => x.key === view.span) || SPANS.find((x) => x.default);
+  const end = now + span.ms * 0.06; // a little room to the right of "now"
+  const start = end - span.ms;
+  const at = (ms) => ((Math.min(Math.max(ms, start), end) - start) / span.ms) * 100;
+  const lanes = new Map();
+  for (const t of s.tasks.values()) {
+    if (!t.created_position || (view.channel && t.channel !== view.channel)) continue;
+    for (const r of t.runs) {
+      const stop = r.end ?? now;
+      const waitStop = r.outcome === 'blocked' ? r.wait_end ?? now : stop;
+      if (waitStop < start || r.start > end) continue;
+      const pool = s.workers.get(r.profile)?.pool || null;
+      if (view.pool && pool !== view.pool) continue;
+      if (!lanes.has(r.profile)) lanes.set(r.profile, { profile: r.profile, pool, bars: [] });
+      const left = at(r.start);
+      lanes.get(r.profile).bars.push({
+        id: t.id, short: short(t.id), title: t.title || '(untitled)', state: t.state,
+        outcome: r.outcome, ...OUTCOMES[r.outcome],
+        start: r.start, end: r.end, wait_end: r.outcome === 'blocked' ? r.wait_end : null,
+        cost: t.cost, retry_of: t.replaces ? short(t.replaces) : null,
+        left, width: Math.max(0.4, at(waitStop) - left),
+        // The share of the bar that was work; the rest waited on a person.
+        work: r.outcome === 'blocked' ? (at(stop) - left) / Math.max(0.0001, at(waitStop) - left) : 1,
+      });
+    }
+  }
+  const marks = [];
+  const zone = new Date(start).getTimezoneOffset() * 60_000;
+  for (let m = Math.ceil((start - zone) / span.step) * span.step + zone; m <= end; m += span.step) {
+    marks.push({ at: m, left: at(m) });
+  }
+  const count = (state) => [...s.tasks.values()].filter((t) => t.created_position && t.state === state).length;
+  return {
+    span: span.key, start, end, now: at(now), marks,
+    lanes: [...lanes.values()].sort((a, b) =>
+      (a.pool === null) - (b.pool === null) || String(a.pool).localeCompare(String(b.pool)) || a.profile.localeCompare(b.profile)),
+    ready: count('ready'), waiting: count('waiting'),
+  };
+}
+
 // Task id -> ids of the tasks whose dependencies resolve to it.
 export function reverse(s) {
   const rev = new Map();
