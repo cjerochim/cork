@@ -29,6 +29,8 @@ const NAV_ICONS = {
   sun: '<circle cx="7" cy="7" r="2.6"/><path d="M7 1v1.6M7 11.4V13M1 7h1.6M11.4 7H13M2.8 2.8l1.1 1.1M10.1 10.1l1.1 1.1M2.8 11.2l1.1-1.1M10.1 3.9l1.1-1.1"/>',
   dep: '<path d="M3 2v4.5a2 2 0 0 0 2 2h4M7 6.5l2 2-2 2"/>',
   x: '<path d="M3.5 3.5l7 7M10.5 3.5l-7 7"/>',
+  copy: '<rect x="4.5" y="4.5" width="7" height="7" rx="1.5"/><path d="M9.5 4.5V3.5a1 1 0 0 0-1-1h-5a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1h1"/>',
+  check: '<path d="M3 7.4l2.6 2.6L11 4.6"/>',
 };
 const line = (k, size = 14) =>
   `<svg width="${size}" height="${size}" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true">${NAV_ICONS[k]}</svg>`;
@@ -75,10 +77,18 @@ function card(c, m) {
     ? `<div class="lease" data-start="${c.lease.start}" data-end="${c.lease.end}"><i></i></div>`
     : '';
   return `<button class="card ${h(c.state)}${sel}" data-id="${h(c.id)}" data-act="open" aria-label="${h(c.title)}, ${h(c.state)}">
-  <div class="card-top"><span class="mono">${h(c.short)}</span>${avatar(c.worker, pc)}</div>
+  <div class="card-top">${idChip(c.id, c.short, 'span')}${avatar(c.worker, pc)}</div>
   <div class="card-title">${icon(c.state)}<span class="t">${h(c.title)}</span></div>
   ${ask}<div class="meta"><span class="chan"><span class="pdot ${pc}"></span>${h(c.channel)}</span>${notes}</div>${lease}
 </button>`;
+}
+
+// The task id as a chip: shows the short id (or the full one in the panel)
+// and copies the full id, ready for `cork tasks cancel <id>`. Inside a card
+// it is a span, because a card is already a button.
+function idChip(id, label, tag = 'button') {
+  const role = tag === 'span' ? ' role="button" tabindex="-1"' : ' type="button"';
+  return `<${tag} class="id-chip mono" data-act="copy" data-id="${h(id)}"${role} title="Copy ${h(id)}" aria-label="Copy task id ${h(id)}"><span class="id-text">${h(label)}</span><span class="id-ic id-copy">${line('copy', 11)}</span><span class="id-ic id-done">${line('check', 11)}</span></${tag}>`;
 }
 
 function column(c, m) {
@@ -163,7 +173,7 @@ function panel(m) {
     const hist = [...t.history].reverse().slice(0, 50)
       .map((e) => `<div><span class="pos">#${e.position}</span><span>${h(e.type)}</span><span class="when">${h((e.actor || '').split(' via ')[0])} · ${ago(e.at, m.now)}</span></div>`)
       .join('');
-    return `${head(`<span class="mono">${h(c.short)}</span>`)}
+    return `${head(idChip(t.id, t.id))}
 <h2>${h(t.title || '(untitled)')}</h2>
 ${kv([
       ['State', `${icon(t.state)} ${h(t.state)}`],
@@ -303,6 +313,33 @@ export function highlight(self, links) {
   }
 }
 
+// Copy a task id. The Clipboard API needs a secure page (localhost is one);
+// over plain http on a LAN address it falls back to a hidden textarea.
+async function copy(el) {
+  const text = el.dataset.id;
+  let ok = false;
+  try {
+    await navigator.clipboard.writeText(text);
+    ok = true;
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.className = 'offscreen';
+    ta.setAttribute('readonly', '');
+    document.body.append(ta);
+    ta.select();
+    try { ok = document.execCommand('copy'); } catch { ok = false; }
+    ta.remove();
+  }
+  el.classList.toggle('copied', ok);
+  el.title = ok ? 'Copied' : `Could not copy. The id is ${text}`;
+  clearTimeout(el._t);
+  el._t = setTimeout(() => {
+    el.classList.remove('copied');
+    el.title = `Copy ${text}`;
+  }, 1400);
+}
+
 export function gate(title, text) {
   $('gate').hidden = !title;
   if (title) {
@@ -316,6 +353,7 @@ export function bind(dispatch) {
   document.addEventListener('click', (ev) => {
     const el = ev.target.closest('[data-act]');
     if (!el || el.tagName === 'SELECT') return;
+    if (el.dataset.act === 'copy') { copy(el); return; } // only the clipboard changes
     const { act, id, page, pool, state } = el.dataset;
     dispatch({ type: act, id, page, pool, state });
   });
