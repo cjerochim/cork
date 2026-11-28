@@ -147,6 +147,8 @@ pub async fn serve(o: ServeOpts) -> Result<(), String> {
         url: format!("http://127.0.0.1:{port}"),
         port,
         token: token.clone(),
+        pid: Some(std::process::id()),
+        db: Some(canonical.display().to_string()),
     };
     write_private(
         &daemon_file(&o.home),
@@ -164,7 +166,11 @@ pub async fn serve(o: ServeOpts) -> Result<(), String> {
         hosts: HostPolicy::loopback(port),
         sessions: Default::default(),
     });
-    eprintln!("cork: serving {} on 127.0.0.1:{port}", o.db.display());
+    eprintln!(
+        "cork: serving {} on {}",
+        o.db.display(),
+        cork_client::home::display_url(&info.url)
+    );
     let shutdown = async {
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
             .expect("signal");

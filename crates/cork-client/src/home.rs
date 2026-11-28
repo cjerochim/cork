@@ -27,6 +27,22 @@ pub struct DaemonInfo {
     pub url: String,
     pub port: u16,
     pub token: String,
+    /// The daemon's process id, for `cork serve stop` (21.2). Older
+    /// daemons wrote none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    /// The database it serves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub db: Option<String>,
+}
+
+/// A local link as people read it: `localhost`, not `127.0.0.1` (21.1).
+/// Clients still connect to `127.0.0.1`; other addresses are unchanged.
+pub fn display_url(url: &str) -> String {
+    match url.strip_prefix("http://127.0.0.1:") {
+        Some(rest) => format!("http://localhost:{rest}"),
+        None => url.to_string(),
+    }
 }
 
 pub fn daemon_file(home: &Path) -> PathBuf {

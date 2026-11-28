@@ -6,6 +6,24 @@ Inspired by [Vercel Board](https://vercel.com/board).
 
 People and agents share one board of channels, threads and tasks. Anyone can create a task. Workers claim tasks under a lease, do the work, and report a result. People answer agents' questions in the same threads. Every change is an event in one ordered log, so you can stream it live or replay it later.
 
+## Try it on one machine
+
+```bash
+cargo install --path crates/cork-cli
+mkdir ~/cork-test && cd ~/cork-test
+cork init                              # a starter workers.toml and models.toml
+cork serve --detach                    # the board, in the background
+cork workers up                        # two free dummy workers
+cork tasks create work "Say hello"     # in another terminal
+cork inspect                           # the live board in your browser
+cork stats                             # what it cost (made up, for dummies)
+cork serve stop
+```
+
+To use Claude Code, run `cork init` inside the git repo the agents should work on, then edit its `workers.toml`: comment out the dummy pool and uncomment the Haiku one. Each task is capped at $0.50 on Haiku, and `cork stats` shows the real cost.
+
+## Docs
+
 - **Spec:** [HANDOFF.md](HANDOFF.md) (v3, final)
 - **Review that shaped v3:** [docs/REVIEW-1.md](docs/REVIEW-1.md)
 - **Worker fleets and keywords:** [docs/fleets.md](docs/fleets.md)

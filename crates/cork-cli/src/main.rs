@@ -1,6 +1,8 @@
 //! `cork`: the command line for the board (HANDOFF 8).
 
+mod daemon;
 mod escalate;
+mod init;
 mod run;
 mod serve;
 mod stats;
@@ -42,8 +44,23 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Run the daemon.
+    /// Write a starter workers.toml, models.toml and cork-skill.md (21.3).
+    Init {
+        /// Write them in <home> (~/.config/cork) instead of this folder.
+        #[arg(long)]
+        global: bool,
+        /// Overwrite files that are already there.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Run the daemon: in the foreground, or with --detach in the background.
+    #[command(args_conflicts_with_subcommands = true)]
     Serve {
+        #[command(subcommand)]
+        action: Option<ServeCmd>,
+        /// Run in the background, logging to <home>/serve.log (21.2).
+        #[arg(long)]
+        detach: bool,
         /// 0 picks a free port; clients find it in daemon.json.
         #[arg(long, env = "CORK_PORT", default_value_t = home::DEFAULT_PORT)]
         port: u16,
@@ -202,6 +219,14 @@ struct FleetPick {
     /// The fleet config, to read the fleet's name from.
     #[arg(long, value_name = "FILE")]
     config: Option<PathBuf>,
+}
+
+#[derive(Subcommand)]
+enum ServeCmd {
+    /// Say whether the daemon is running: exit 0 if it is, 1 if not.
+    Status,
+    /// Stop the daemon running in the background.
+    Stop,
 }
 
 #[derive(Subcommand)]
@@ -536,7 +561,26 @@ async fn main_inner(cli: Cli) -> Result<i32, ClientError> {
     let home = home::cork_home();
     // Commands that do not talk to a daemon.
     match &cli.cmd {
+        Cmd::Init { global, force } => {
+            let dir = if *global {
+                home.clone()
+            } else {
+                std::env::current_dir().map_err(internal)?
+            };
+            return init::init(&dir, *global, *force);
+        }
         Cmd::Serve {
+            action: Some(ServeCmd::Status),
+            ..
+        } => return daemon::status(&home, cli.json).await,
+        Cmd::Serve {
+            action: Some(ServeCmd::Stop),
+            ..
+        } => return daemon::stop(&home).await,
+        Cmd::Serve { detach: true, .. } => return daemon::detach(&home).await,
+        Cmd::Serve {
+            action: None,
+            detach: false,
             port,
             db,
             sync,
@@ -685,7 +729,9 @@ async fn main_inner(cli: Cli) -> Result<i32, ClientError> {
     let json = cli.json;
 
     match cli.cmd {
-        Cmd::Serve { .. } | Cmd::Token { .. } | Cmd::Stats { .. } => unreachable!(),
+        Cmd::Serve { .. } | Cmd::Init { .. } | Cmd::Token { .. } | Cmd::Stats { .. } => {
+            unreachable!()
+        }
         Cmd::Debug {
             cmd: DebugCmd::Rebuild { .. },
         }
@@ -719,7 +765,7 @@ async fn main_inner(cli: Cli) -> Result<i32, ClientError> {
                     .await?,
             )
             .map_err(internal)?;
-            let url = format!("{}/ui/#code={}", client.origin(), c.code);
+            let url = format!("{}/ui/#code={}", home::display_url(client.origin()), c.code);
             let opened = !no_open && open_browser(&url);
             if json {
                 print_json(&serde_json::json!({"url": url, "opened": opened}));

@@ -614,6 +614,9 @@ fn start(shared: &Arc<Shared>, st: &mut State, fleet: &str, pool_name: &str, tas
     if let Some(m) = spec.max_runtime {
         cmd.arg("--max-runtime").arg(format!("{}ms", m.as_millis()));
     }
+    if let Some(u) = &spec.usage {
+        cmd.arg("--usage").arg(u);
+    }
     cmd.arg("--").args(&spec.command);
     cmd.envs(&spec.env)
         .env("CORK_MODEL", &spec.model.name)
