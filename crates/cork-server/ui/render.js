@@ -100,6 +100,41 @@ function column(c, m) {
   ${cards}${more}${empty}</div>`;
 }
 
+// The Board / List / Timeline switch. A view not built yet stays greyed out.
+const VIEWS = [['board', 'Board'], ['list', 'List'], ['timeline', 'Timeline', true]];
+function views(m) {
+  return VIEWS.map(([k, label, off]) => off
+    ? `<button disabled role="tab" title="Not in this version">${label}</button>`
+    : `<button class="${m.ui.view === k ? 'on' : ''}" role="tab" aria-selected="${m.ui.view === k}" data-act="view" data-page="${k}">${label}</button>`).join('');
+}
+
+// The List view: one row per task, grouped by state (columns.js list()).
+function listView(m) {
+  const cur = m.fields.find((f) => f.key === m.ui.sort && f.sort) || m.fields.find((f) => f.default);
+  const head = m.fields.map((f) => {
+    const cls = `lc-${f.key}${f === cur ? ' on' : ''}`;
+    return f.sort
+      ? `<button class="${cls}" data-act="sort" data-page="${f.key}" aria-sort="${f === cur ? f.dir : 'none'}">${h(f.label)}${f === cur ? (f.dir === 'ascending' ? ' ↑' : ' ↓') : ''}</button>`
+      : `<span class="${cls}">${h(f.label)}</span>`;
+  }).join('');
+  if (!m.list.length) return `<div class="list-view"><div class="lrow lhead">${head}</div><div class="empty">No tasks match</div></div>`;
+  const groups = m.list.map((g) => {
+    const rows = g.rows.map((r) => {
+      const sel = m.ui.panel?.kind === 'task' && m.ui.panel.id === r.id ? ' sel' : '';
+      return `<div class="lrow ${h(r.state)}${sel}" data-act="open" data-id="${h(r.id)}" tabindex="0" role="button" aria-label="${h(r.title)}, ${h(r.state)}">
+  <span class="lc-id">${idChip(r.id, r.short)}</span>
+  <span class="lc-title">${icon(r.state)}<span class="t">${h(r.title)}</span>${r.waits_on.length ? `<span class="note${r.stuck ? ' bad' : ''}">${line('dep', 11)}${h(r.waits_on.join(', '))}</span>` : ''}</span>
+  <span class="lc-channel"><span class="chan"><span class="pdot ${m.colour(r.pool)}"></span>${h(r.channel)}</span></span>
+  <span class="lc-worker">${r.worker ? `${avatar(r.worker, m.colour(r.pool))}<span>${h(r.worker)}</span>` : '<span class="muted">–</span>'}</span>
+  <span class="lc-updated">${ago(r.updated_at, m.now)}</span>
+  <span class="lc-cost num">${r.cost > 0 ? money(r.cost) : '<span class="muted">–</span>'}</span>
+</div>`;
+    }).join('');
+    return `<div class="lgroup"><div class="lgroup-head">${icon(g.state)}${h(g.title)}<span class="n">${g.count}</span></div>${rows}</div>`;
+  }).join('');
+  return `<div class="list-view"><div class="lrow lhead">${head}</div>${groups}</div>`;
+}
+
 function nav(m) {
   const items = [['board', 'Board'], ['events', 'Events'], ['workers', 'Workers'], ['cost', 'Cost']];
   const open = m.ui.panel?.kind;
@@ -252,11 +287,13 @@ export function render(m) {
   set('closed', closed(m));
   set('spend', spend(m));
   set('filters', filters(m));
+  set('views', views(m));
 
   const board = $('board');
   const focused = document.activeElement?.closest?.('.card')?.dataset.id;
   const before = still() ? null : rects(board);
-  const changed = set('board', m.columns.map((c) => column(c, m)).join(''));
+  board.classList.toggle('as-list', m.ui.view === 'list');
+  const changed = set('board', m.ui.view === 'list' ? listView(m) : m.columns.map((c) => column(c, m)).join(''));
   tick(m.now);
   if (changed && before) {
     for (const el of board.querySelectorAll('.card[data-id]')) {
@@ -364,6 +401,11 @@ export function bind(dispatch) {
   $('theme').addEventListener('click', () => dispatch({ type: 'theme' }));
   document.addEventListener('keydown', (ev) => {
     if (ev.key === 'Escape') dispatch({ type: 'close' });
+    const row = ev.target.closest?.('.lrow[data-act]');
+    if (row && ev.target === row && (ev.key === 'Enter' || ev.key === ' ')) {
+      ev.preventDefault();
+      dispatch({ type: 'open', id: row.dataset.id });
+    }
   });
   const board = $('board');
   board.addEventListener('mouseover', (ev) => {

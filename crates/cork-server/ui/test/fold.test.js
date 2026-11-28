@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fold, empty, apply, head, short } from '../state.js';
-import { columns, closed, pools, card, sentence, colour } from '../columns.js';
+import { columns, closed, pools, card, sentence, colour, list } from '../columns.js';
 
 const here = new URL('.', import.meta.url);
 const log = (name) =>
@@ -168,4 +168,24 @@ test('an unknown event type is ignored', () => {
   const s = empty();
   apply(s, { position: 1, stream: 'task:X', type: 'SomethingNew', at: 1, data: {} });
   assert.equal(s.head, 1);
+});
+
+test('the list has every task once, grouped by state in action order', () => {
+  const s = fold(log('every-type.jsonl'));
+  const groups = list(s);
+  const ids = groups.flatMap((g) => g.rows.map((r) => r.id));
+  const tasks = [...s.tasks.values()].filter((t) => t.created_position);
+  assert.equal(ids.length, tasks.length);
+  assert.equal(new Set(ids).size, ids.length);
+  for (const g of groups) for (const r of g.rows) assert.equal(r.state, g.state);
+  const order = groups.map((g) => g.state);
+  assert.deepEqual(order, ['claimed', 'ready', 'waiting', 'completed', 'failed', 'canceled']);
+});
+
+test('the list sorts inside groups and hides done on request', () => {
+  const s = fold(log('every-type.jsonl'));
+  const ready = list(s, { sort: 'title' }).find((g) => g.state === 'ready').rows.map((r) => r.title);
+  assert.deepEqual(ready, [...ready].sort((a, b) => a.localeCompare(b)));
+  assert.ok(!list(s, { hideDone: true }).some((g) => g.state === 'completed'));
+  assert.ok(list(s, { sort: 'nonsense' }).length, 'unknown sort falls back');
 });

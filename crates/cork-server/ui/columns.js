@@ -63,6 +63,44 @@ export function columns(s, view = {}) {
   });
 }
 
+// The List view (HANDOFF 20): every task as one row, grouped by state in
+// the order a person acts on them. `sort` on a field names how a click on
+// its header orders the rows inside each group.
+export const LIST_GROUPS = [
+  { state: 'blocked', title: 'Needs you' },
+  { state: 'claimed', title: 'In progress' },
+  { state: 'ready', title: 'Ready' },
+  { state: 'waiting', title: 'Waiting on tasks' },
+  { state: 'completed', title: 'Done' },
+  { state: 'failed', title: 'Failed' },
+  { state: 'canceled', title: 'Canceled' },
+];
+
+const text = (f) => (a, b) => String(f(a) ?? '').localeCompare(String(f(b) ?? '')) || a.created_position - b.created_position;
+export const LIST_FIELDS = [
+  { key: 'id', label: 'ID' },
+  { key: 'title', label: 'Title', dir: 'ascending', sort: text((t) => t.title) },
+  { key: 'channel', label: 'Channel', dir: 'ascending', sort: text((t) => t.channel) },
+  { key: 'worker', label: 'Worker', dir: 'ascending', sort: text((t) => t.worker) },
+  { key: 'updated', label: 'Updated', dir: 'descending', sort: by((t) => -t.updated_at), default: true },
+  { key: 'cost', label: 'Cost', dir: 'descending', sort: by((t) => -(t.cost || 0)) },
+];
+
+// The groups with their rows. `view.sort` is a LIST_FIELDS key; unknown
+// keys fall back to the default.
+export function list(s, view = {}) {
+  const now = view.now ?? Date.now();
+  const rev = reverse(s);
+  const field = LIST_FIELDS.find((f) => f.sort && f.key === view.sort) || LIST_FIELDS.find((f) => f.default);
+  return LIST_GROUPS.filter((g) => !(view.hideDone && g.state === 'completed')).map((g) => {
+    const rows = [...s.tasks.values()]
+      .filter((t) => t.state === g.state && wanted(s, t, view))
+      .map((t) => ({ ...card(s, t, now, rev), updated_at: t.updated_at, created_position: t.created_position }))
+      .sort(field.sort);
+    return { ...g, count: rows.length, rows };
+  }).filter((g) => g.count);
+}
+
 // Task id -> ids of the tasks whose dependencies resolve to it.
 export function reverse(s) {
   const rev = new Map();
