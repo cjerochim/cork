@@ -164,6 +164,22 @@ select.chip-btn option { background: var(--panel); color: var(--ink); }
 .acts .primary { background: var(--accent); color: #fff; font-weight: 500; }
 .acts .ghost { border: 1px solid var(--line); color: var(--soft); }
 
+/* Task id chip: click copies the full id */
+.id-chip {
+  display: inline-flex; align-items: center; gap: 4px; padding: 1px 5px; margin-left: -5px;
+  border-radius: 5px; font-size: 11.5px; color: var(--faint); cursor: copy; max-width: 100%;
+}
+.id-chip:hover { background: var(--chip); color: var(--soft); }
+.id-chip .id-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.id-chip .id-ic { display: none; flex: none; }
+.id-chip:hover .id-copy, .id-chip:focus-visible .id-copy { display: inline-flex; }
+.id-chip.copied, .id-chip.copied:hover { color: var(--live); }
+.id-chip.copied .id-copy { display: none; }
+.id-chip.copied .id-done { display: inline-flex; }
+.p-head .id-chip { font-size: 12px; min-width: 0; }
+.p-head .id-chip:not(.copied) .id-copy { display: inline-flex; }
+.offscreen { position: fixed; top: 0; left: -9999px; opacity: 0; }
+
 /* Event strip */
 .strip {
   height: 38px; flex: none; display: flex; align-items: center; gap: 18px; padding: 0 20px;
