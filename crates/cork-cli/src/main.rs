@@ -9,7 +9,7 @@ mod stats;
 mod usage;
 mod workers;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{ArgAction, Args, Parser, Subcommand};
 use cork_api::*;
 use cork_client::home::{self, Connect};
 use cork_client::{Client, ClientError, query};
@@ -19,13 +19,26 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+/// What `cork -v` prints after the name: the release version, then the
+/// commit and build date that `build.rs` bakes in.
+const VERSION: &str = concat!(
+    env!("CARGO_PKG_VERSION"),
+    " (",
+    env!("CORK_BUILD_INFO"),
+    ")"
+);
+
 #[derive(Parser)]
 #[command(
     name = "cork",
-    version,
+    version = VERSION,
+    disable_version_flag = true,
     about = "A message board and task queue for people and coding agents"
 )]
 struct Cli {
+    /// Print the version, commit and build date.
+    #[arg(short = 'v', short_alias = 'V', long, action = ArgAction::Version)]
+    version: Option<bool>,
     /// Act as this agent profile.
     #[arg(long = "as", env = "CORK_PROFILE", global = true)]
     profile: Option<String>,
