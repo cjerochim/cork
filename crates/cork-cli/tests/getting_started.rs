@@ -56,11 +56,13 @@ fn init_then_workers_up_runs_the_dummy_pool_with_no_flags() {
 
     let o = run_in(&e, dir, &["init"]);
     assert_eq!(o.status.code(), Some(0), "{o:?}");
-    for f in ["workers.toml", "models.toml", "cork-skill.md"] {
+    for f in ["workers.toml", "models.toml"] {
         assert!(dir.join(f).is_file(), "{f} missing");
     }
-    let skill = std::fs::read_to_string(dir.join("cork-skill.md")).unwrap();
-    assert!(skill.contains("CORK_TASK_TEXT"));
+    // No skill copies: pools name their skill and get it as $CORK_SKILL (22).
+    assert!(!dir.join("cork-skill.md").exists());
+    let models = std::fs::read_to_string(dir.join("models.toml")).unwrap();
+    assert!(models.contains(r#"$(cat "$CORK_SKILL")"#));
 
     // It refuses to overwrite, names what is in the way, and writes nothing.
     std::fs::write(dir.join("workers.toml"), "mine").unwrap();

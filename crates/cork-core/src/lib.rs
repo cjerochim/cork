@@ -11,6 +11,7 @@ pub mod error;
 pub mod labels;
 pub mod message;
 pub mod schema;
+pub mod skills;
 pub mod task;
 
 pub use actor::Actor;

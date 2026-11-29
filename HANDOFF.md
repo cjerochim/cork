@@ -16,6 +16,8 @@ Read this file first. Then start at "Milestone 1".
 
 **Added 2026-11-28, built:** getting started on one machine: `cork init`, `cork serve --detach`, `status` and `stop`, `localhost` links, a fleet's current folder, and `usage` on models and pools (21). Agreed with Chris on 2026-11-28 after his first local run.
 
+**Added 2026-11-29, built:** skills, one way for every agent: each pool names its skill (`worker`, `lead`, `client`), `cork tasks run` hands it over as `$CORK_SKILL`, and the same built-in text is printed by `cork skill`, served at `/skills/<name>` and `/llms.txt`, and installed with `cork skill install` (22). Agreed with Chris on 2026-11-29.
+
 **Added 2026-11-27, planned, not built:** task dependencies and the `waiting` state, in the core (6.8). Signed off by Chris on 2026-11-27, including both decisions in 6.8.10.
 
 ---
@@ -81,7 +83,7 @@ cork/
 │   ├── cork-client/        typed HTTP client (reqwest)
 │   ├── cork-cli/           the `cork` binary (clap + cork-client)
 │   └── cork-stress/        load and chaos tests against a running daemon
-├── skills/cork/SKILL.md    teaches agents the commands
+├── skills/cork/SKILL.md    teaches agents the commands (`worker`, 22)
 └── HANDOFF.md
 ```
 
@@ -1706,15 +1708,14 @@ cork init --global   # in <home> (~/.config/cork), for every folder on this mach
 cork init --force    # overwrite files that are already there
 ```
 
-It writes three files and prints what to run next:
+It writes two files and prints what to run next. (Before 22 it also wrote `cork-skill.md`; skills now come from the binary, see 22.)
 
 | File | What is in it |
 | --- | --- |
-| `workers.toml` | A fleet named after the folder. One pool, `dummy`, switched on: 2 workers on `work/`. Pools for Haiku and Sonnet, written out with comments but commented out. |
-| `models.toml` | The keywords `general`, `code` and `docs`, and three models: `dummy` (a shell command that waits 2 s and reports a made-up cost of $0.01), `haiku` and `sonnet` (Claude Code with `--output-format json`, a spending cap per task, the worker skill, and `usage = "claude-json"`). Every field has a comment. |
-| `cork-skill.md` | The worker skill (`skills/cork/SKILL.md`), the copy built into this `cork`, so it always matches the binary. The Claude commands pass it with `--append-system-prompt`. |
+| `workers.toml` | A fleet named after the folder. One pool, `dummy`, switched on: 2 workers on `work/`. Pools for Haiku and Sonnet, and a `lead` pool on `features/`, written out with comments but commented out. Each names its `skill`. |
+| `models.toml` | The keywords `general`, `code` and `docs`, and three models: `dummy` (a shell command that waits 2 s and reports a made-up cost of $0.01), `haiku` and `sonnet` (Claude Code with `--output-format json`, a spending cap per task, `--append-system-prompt "$(cat "$CORK_SKILL")"`, and `usage = "claude-json"`). Leads and workers share that line. Every field has a comment. |
 
-- It never overwrites a file without `--force`. If any of the three exists, it writes none, names the ones in the way, and exits 2.
+- It never overwrites a file without `--force`. If either exists, it writes neither, names the ones in the way, and exits 2.
 - The files it writes load cleanly: `cork workers up` straight after `cork init` runs the dummy pool and costs nothing. A test checks this.
 - Going real is one edit: comment out the dummy pool and uncomment a Claude pool.
 
@@ -1743,3 +1744,70 @@ usage = "claude-json"      # the supervisor runs `tasks run --usage claude-json`
 3. `cork serve --detach`, `status` and `stop` work in that order, and `status` exits 1 after `stop`.
 4. A fleet whose model sets `usage = "claude-json"`, run with a dummy command that prints Claude Code's JSON, shows that cost in `cork stats`. No test runs a real agent.
 5. `cork inspect --no-open` and `cork serve status` print `localhost` links.
+
+## 22. Skills: one way for every agent
+
+**Status (2026-11-29):** agreed with Chris and built.
+
+A skill teaches an agent how to work with Cork. Cork's skills are only about Cork: how to do a task, how to lead a feature, how to hand work over. How a person plans, writes a PRD or codes is up to them and their own tools.
+
+### 22.1 Three skills, built into the binary
+
+| Name | For | File in the repo |
+| --- | --- | --- |
+| `worker` | agents that do a task: the commands, the trail, how a run ends | `skills/cork/SKILL.md` |
+| `lead` | the agent that leads a feature (17) | `skills/cork-lead/SKILL.md` |
+| `client` | the tool a person plans with: hand a PRD over as a feature, follow it, relay the lead's questions, report results | `skills/cork-client/SKILL.md` |
+
+The text is compiled into `cork` (`cork_core::skills`). Every way of reaching a skill reads that one table, so a skill always matches the `cork` that serves it, and nothing is copied into a project.
+
+### 22.2 Agents the fleet starts: the pool declares, the wrapper hands over
+
+```toml
+[pool.general]
+model = "sonnet"
+select = ["**", "!features/"]   # skill = "worker", the default
+
+[pool.lead]
+model = "sonnet"
+select = "features/"            # skill = "lead", the default on features/
+```
+
+- A pool may set `skill = "worker" | "lead" | "client"`. Without it, the pool on `features/` gets `lead` and every other pool `worker`. An unknown name is refused when the file loads, with the list.
+- The supervisor runs `cork tasks run --skill <name>`. The wrapper writes that skill to a file next to `$CORK_RESULT` and sets `CORK_SKILL` (the path) and `CORK_SKILL_NAME`.
+- The model's command puts it in the agent's prompt. Leads and workers use the same line, so there is one command per model:
+
+  ```
+  claude -p '... Follow the Cork skill in your system prompt. Your task is in $CORK_TASK_TEXT.' \
+    --append-system-prompt "$(cat "$CORK_SKILL")" ...
+  ```
+- `cork tasks run` by hand works the same way. `--skill` is optional: without it, a task in `features/` gets `lead`, any other `worker`.
+- A change of `skill` changes the workers' shape, so `reload` drains and replaces them (16.5).
+- The skill is pasted in, not fetched, so it is there before the agent's first step. No path, no repo checkout, no network.
+
+### 22.3 Everything else: by name, from the CLI or the board
+
+| | |
+| --- | --- |
+| `cork skill` | lists the skills |
+| `cork skill <name>` | prints one |
+| `cork skill install <name> [--dir D]` | writes it to `D/<folder>/SKILL.md`, default `~/.claude/skills`, where Claude Code finds it. Run it again after upgrading `cork`. |
+| `GET /skills/<name>` (or `<name>.md`) | the same text, `text/markdown` |
+| `GET /llms.txt` | what Cork is, with a link to each skill on the address the caller used |
+
+None of these needs the daemon except the two URLs. The URLs need no token: they hold the same text as the public repo and no board data. They keep the Host check (10), so a page on another site cannot read them through DNS rebinding.
+
+So a person can tell any tool "read http://localhost:7777/llms.txt", or install the `client` skill, and their planning tool knows how to hand a feature to Cork.
+
+### 22.4 Configs written before 22
+
+Their commands still read `cork-skill.md`, or tell the lead to follow `skills/cork-lead/SKILL.md`. They keep working, but the copy goes stale when `cork` is upgraded, and the lead path only works inside the Cork repo. `cork workers up` warns for each such pool, and says to replace the path with `"$CORK_SKILL"` or to run `cork init --force`.
+
+### 22.5 Done when
+
+1. A fleet with a worker pool and a lead pool on one model, one command, gives each agent its own skill as `$CORK_SKILL`. A test checks this with dummy commands.
+2. `cork tasks run` picks the skill by channel, or by `--skill`, and refuses an unknown name.
+3. `cork skill`, `cork skill <name>` and `cork skill install` work without a daemon, and print the same bytes the wrapper hands over.
+4. `/skills/<name>` and `/llms.txt` answer without a token, and refuse a foreign Host.
+5. `cork init` writes no skill file, and its templates, uncommented, load with the right skill on every pool.
+6. A config that reads an old skill file gets a warning from `workers up`.

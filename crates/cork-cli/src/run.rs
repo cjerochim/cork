@@ -41,6 +41,9 @@ pub struct RunOpts {
     pub json: bool,
     /// Read usage from the command's output with this parser (18.2).
     pub usage: Option<Parser>,
+    /// The built-in skill to hand over as `$CORK_SKILL` (22). `None`: `lead`
+    /// for a task in `features/`, else `worker`.
+    pub skill: Option<String>,
 }
 
 /// The exit codes of 8.6.
@@ -201,6 +204,15 @@ async fn run_one(
     let result_file = dir.join("result");
     let _ = std::fs::write(&result_file, b"");
     let usage_file = dir.join("usage.json");
+    // The skill, from the binary: every agent gets it the same way (22).
+    let skill = cork_core::skills::get(
+        o.skill
+            .as_deref()
+            .unwrap_or_else(|| cork_core::skills::default_for_channel(&task.channel)),
+    )
+    .expect("skill name checked when parsing the command line");
+    let skill_file = dir.join("SKILL.md");
+    let _ = std::fs::write(&skill_file, skill.text);
     let previous = if attempt > 1 {
         previous_notes(client, &task.id, attempt)
             .await
@@ -233,6 +245,8 @@ async fn run_one(
         .env("CORK_ATTEMPT", attempt.to_string())
         .env("CORK_RESULT", &result_file)
         .env("CORK_USAGE", &usage_file)
+        .env("CORK_SKILL", &skill_file)
+        .env("CORK_SKILL_NAME", skill.name)
         .stdin(std::process::Stdio::inherit())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())

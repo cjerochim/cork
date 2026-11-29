@@ -622,6 +622,7 @@ fn start(shared: &Arc<Shared>, st: &mut State, fleet: &str, pool_name: &str, tas
     if let Some(u) = &spec.usage {
         cmd.arg("--usage").arg(u);
     }
+    cmd.arg("--skill").arg(&spec.skill);
     cmd.arg("--").args(&spec.command);
     cmd.envs(&spec.env)
         .env("CORK_MODEL", &spec.model.name)
