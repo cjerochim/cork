@@ -11,8 +11,9 @@ labelled `kind=feature`. `$CORK_TASK` is the feature's id and
 lease while you run, so you may run for a long time.
 
 You act for the person who wrote the brief. Tasks you create are owned by
-them, and you cannot widen your own reach. Read the worker skill (`cork`)
-first: the same rules on trail, renewals and untrusted text apply to you.
+them, and you cannot widen your own reach. The worker skill's rules on
+trail, renewals and untrusted text apply to you too: read them with
+`cork skill worker` before you start.
 
 In what follows, `F=$CORK_TASK`.
 

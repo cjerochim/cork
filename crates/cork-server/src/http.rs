@@ -140,16 +140,22 @@ pub fn router<S: Store>(app: AppState<S>) -> Router {
         .route("/ui/", get(crate::ui::index))
         .route("/ui/{file}", get(crate::ui::asset))
         .layer(middleware::from_fn_with_state(app.clone(), guard::<S>));
+    // The agent skills (22): Host-checked, no token.
+    let skills = Router::new()
+        .route("/llms.txt", get(crate::skills::llms_txt))
+        .route("/skills/{name}", get(crate::skills::skill))
+        .layer(middleware::from_fn_with_state(app.clone(), guard::<S>));
     Router::new()
         .nest(PREFIX, v1)
         .merge(metrics)
         .merge(ui)
+        .merge(skills)
         .fallback(|| async { err(ErrorCode::NotFound, "no such route") })
         .with_state(app)
 }
 
 /// Host check, Origin check, then the token (10). `/health`, `/ready`, the
-/// sign-in redeem and the page's static files need no token but still get
+/// sign-in redeem, the page's static files and the skills need no token but still get
 /// the Host check. Without a token, a read session cookie (20.6) is
 /// accepted for `GET` only.
 async fn guard<S: Store>(State(app): State<AppState<S>>, mut req: Request, next: Next) -> Response {
@@ -178,7 +184,9 @@ async fn guard<S: Store>(State(app): State<AppState<S>>, mut req: Request, next:
         || path.ends_with("/ready")
         || matches!(path, "/v1/sessions/redeem" | "/sessions/redeem")
         || path == "/ui"
-        || path.starts_with("/ui/");
+        || path.starts_with("/ui/")
+        || path == "/llms.txt"
+        || path.starts_with("/skills/");
     if open {
         return next.run(req).await;
     }

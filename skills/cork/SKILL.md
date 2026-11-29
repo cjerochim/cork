@@ -25,6 +25,7 @@ These are set for you:
 | `CORK_RESULT` | A file. Write your result here; it becomes the task's result. |
 | `CORK_PREVIOUS` | Attempt 2 and later: notes from earlier attempts. |
 | `CORK_DEPENDENCIES` | Set when your task waited on other tasks: a JSON file with each one's `task_id`, `head` (the task that did the work, if it was replaced), `text`, `result`, `completed_at` and `holder`. Build on those results. |
+| `CORK_SKILL` | A file holding this skill, which is how it reached you. `CORK_SKILL_NAME` says which one (`worker`). |
 | `CORK_USAGE` | A file. Optional: write your usage here as JSON, such as `{"model": "...", "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0, "turns": 0}`. The wrapper posts it as a `usage=attempt` reply. Numbers and names only, never prompts or output. |
 
 How your run ends decides the task:

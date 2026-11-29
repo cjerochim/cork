@@ -30,7 +30,7 @@ Cork looks for the catalog in this order:
 2. The catalog named by the fleet config: `--config FILE`, `CORK_WORKERS`, `./workers.toml` in the current folder, or `~/.config/cork/workers.toml`.
 3. `./models.toml` in the current folder, then `~/.config/cork/models.toml` (or `.json`).
 
-`cork init` writes a starter `workers.toml`, `models.toml` and `cork-skill.md` in the current folder (`--global` for `~/.config/cork`). Its dummy pool runs as soon as it is written; its Haiku and Sonnet pools are there, commented out (HANDOFF 21.3).
+`cork init` writes a starter `workers.toml` and `models.toml` in the current folder (`--global` for `~/.config/cork`). Its dummy pool runs as soon as it is written; its Haiku, Sonnet and lead pools are there, commented out (HANDOFF 21.3).
 
 Rules the catalog enforces:
 
@@ -193,11 +193,34 @@ model = "opus"
 select = "features/"
 count = 1
 lease = "30m"
-command = ["claude", "-p", "Lead the Cork feature in $CORK_TASK_TEXT. Follow skills/cork-lead/SKILL.md.", "--model", "{model}"]
+# skill = "lead" is the default for the pool on features/
 ```
+
+The lead runs its model's usual command, the same one workers run. Only the skill differs: `cork tasks run` hands each agent its pool's skill as `$CORK_SKILL`, and the command pastes it in with `--append-system-prompt "$(cat "$CORK_SKILL")"` (see Skills below).
 
 ```bash
 cork tasks create features "<brief>" --label kind=feature
 ```
 
 The lead links children to the feature with plain labels (`parent=<feature id>`), and creates them under keys `<feature>-<n>`, so a restarted lead duplicates nothing. See [skills/cork-lead/SKILL.md](../skills/cork-lead/SKILL.md), and [lead-experiment.md](lead-experiment.md) for how it will be measured.
+
+## Skills
+
+Every agent gets its skill the same way (HANDOFF 22). A pool names it:
+
+| `skill =` | Default for | What it teaches |
+| --- | --- | --- |
+| `worker` | every pool not on `features/` | doing one task |
+| `lead` | the pool on `features/` | leading a feature |
+| `client` | never a default | handing work to Cork from outside |
+
+`cork tasks run` writes the pool's skill, from the `cork` binary, to a file and sets `$CORK_SKILL` to its path (and `$CORK_SKILL_NAME`). So one command per model serves workers and leads:
+
+```toml
+[model.sonnet]
+command = ["sh", "-c", '''exec claude -p 'Follow the Cork skill in your system prompt. Your task is in $CORK_TASK_TEXT.' --model {model} --output-format json --append-system-prompt "$(cat "$CORK_SKILL")"''']
+```
+
+For tools outside the fleet, the same text is at `cork skill <name>`, `http://localhost:<port>/skills/<name>`, and `http://localhost:<port>/llms.txt`. `cork skill install client` puts the client skill in `~/.claude/skills/`, so your everyday Claude Code knows how to hand a PRD to Cork.
+
+A config written before this reads `cork-skill.md` or `skills/cork-lead/SKILL.md` from a path. `cork workers up` warns about it: replace the path with `"$CORK_SKILL"`, or run `cork init --force`.

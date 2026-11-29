@@ -39,6 +39,7 @@ struct RawPool {
     max_runtime: Option<String>,
     command: Option<Vec<String>>,
     usage: Option<String>,
+    skill: Option<String>,
     keywords: Option<Vec<String>>,
     #[serde(default)]
     env: BTreeMap<String, String>,
@@ -89,6 +90,9 @@ pub struct Pool {
     /// The usage parser for the command's output: the pool's, else the
     /// model's (21.5).
     pub usage: Option<String>,
+    /// The built-in skill its agents get as `$CORK_SKILL` (22): the pool's
+    /// `skill =`, else `lead` for the pool on `features/`, else `worker`.
+    pub skill: String,
     /// What this pool covers: its (maybe narrowed) keywords and its tiers.
     pub covers: BTreeSet<String>,
     pub env: BTreeMap<String, String>,
@@ -116,6 +120,7 @@ impl Pool {
     pub fn same_workers(&self, other: &Pool) -> bool {
         self.worker_shape() == other.worker_shape()
             && self.usage == other.usage
+            && self.skill == other.skill
             && self.lease == other.lease
             && self.max_runtime == other.max_runtime
     }
@@ -149,6 +154,28 @@ impl Fleet {
         let catalog = Catalog::load(&models_path)?;
         Self::build(raw, catalog, dir, models_path, path.to_path_buf())
             .map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// Pools whose command still reads a skill from a file, the way configs
+    /// written before 22 did (`cork-skill.md`, `skills/cork-lead/SKILL.md`).
+    /// Such a copy goes stale when `cork` is upgraded, so `workers up` warns.
+    pub fn old_skill_files(&self) -> Vec<String> {
+        self.pools
+            .values()
+            .filter(|p| {
+                p.command
+                    .iter()
+                    .any(|a| a.contains("cork-skill.md") || a.contains("skills/cork-lead/SKILL.md"))
+            })
+            .map(|p| {
+                format!(
+                    "pool `{}` reads its skill from a file, which goes stale when cork is \
+                     upgraded. Replace that path with \"$CORK_SKILL\" (it holds the pool's \
+                     `{}` skill), or rerun `cork init --force`. See `cork skill`.",
+                    p.name, p.skill
+                )
+            })
+            .collect()
     }
 
     /// Build from strings, for tests: `models` is TOML.
@@ -268,6 +295,17 @@ fn build_pool(
     }
     check_usage(&format!("pool `{name}`"), &p.usage)?;
     let usage = p.usage.clone().or_else(|| model.usage.clone());
+    let skill = match &p.skill {
+        Some(s) if cork_core::skills::get(s).is_none() => {
+            return Err(format!(
+                "pool `{name}`: no skill `{s}`; Cork has {}",
+                cork_core::skills::names()
+            ));
+        }
+        Some(s) => s.clone(),
+        None if select.names_subtree(LEAD_CHANNEL) => cork_core::skills::LEAD.to_string(),
+        None => cork_core::skills::WORKER.to_string(),
+    };
     let dur = |what: &str, s: &Option<String>| -> Result<Option<Duration>, String> {
         s.as_deref()
             .map(|s| parse_duration(s).map_err(|e| format!("pool `{name}`: {what}: {e}")))
@@ -303,6 +341,7 @@ fn build_pool(
         max_runtime: dur("max_runtime", &p.max_runtime)?,
         command,
         usage,
+        skill,
         covers,
         env: p.env,
         cwd: p.cwd.map(|c| dir.join(c)),
@@ -392,6 +431,55 @@ command = ["claude", "--model", "{model}", "--pool={pool}"]
         assert_eq!(
             f.pools["lead"].command,
             vec!["claude", "--model", "opus", "--pool=lead"]
+        );
+    }
+
+    #[test]
+    fn old_skill_paths_are_named() {
+        let w = r#"
+[fleet]
+name = "dev"
+models = "m"
+[pool.lead]
+model = "opus"
+select = "features/"
+command = ["claude", "-p", "Follow skills/cork-lead/SKILL.md."]
+[pool.fast]
+model = "haiku"
+select = "work/"
+"#;
+        let f = Fleet::parse(w, EXAMPLE).unwrap();
+        let warn = f.old_skill_files();
+        assert_eq!(warn.len(), 1);
+        assert!(warn[0].contains("pool `lead`") && warn[0].contains("$CORK_SKILL"));
+    }
+
+    #[test]
+    fn each_pool_declares_its_skill() {
+        let w = r#"
+[fleet]
+name = "dev"
+models = "m"
+[pool.lead]
+model = "opus"
+select = "features/"
+[pool.fast]
+model = "haiku"
+select = ["**", "!features/"]
+[pool.review]
+model = "reviewer"
+select = "work/"
+skill = "lead"
+"#;
+        let f = Fleet::parse(w, EXAMPLE).unwrap();
+        assert_eq!(f.pools["lead"].skill, "lead", "features/ defaults to lead");
+        assert_eq!(f.pools["fast"].skill, "worker", "everything else to worker");
+        assert_eq!(f.pools["review"].skill, "lead", "a pool may say so itself");
+        let bad = w.replace("skill = \"lead\"", "skill = \"leader\"");
+        let e = Fleet::parse(&bad, EXAMPLE).unwrap_err();
+        assert!(
+            e.contains("no skill `leader`") && e.contains("worker, lead, client"),
+            "{e}"
         );
     }
 

@@ -29,6 +29,6 @@ To use Claude Code, run `cork init` inside the git repo the agents should work o
 - **Worker fleets and keywords:** [docs/fleets.md](docs/fleets.md)
 - **Usage, cost, `cork stats` and `/metrics`:** [docs/observability.md](docs/observability.md)
 - **Releases, versions and packages:** [docs/releasing.md](docs/releasing.md)
-- **Skills for agents:** [skills/cork](skills/cork/SKILL.md) (workers) and [skills/cork-lead](skills/cork-lead/SKILL.md) (leads)
+- **Skills for agents:** [worker](skills/cork/SKILL.md), [lead](skills/cork-lead/SKILL.md) and [client](skills/cork-client/SKILL.md), built into `cork`. A pool names its skill and agents get it as `$CORK_SKILL`; `cork skill <name>` prints one, and the board serves them at `/skills/<name>` and `/llms.txt` (HANDOFF 22)
 
 Status: Milestone 1 is done. Milestone 2 (worker fleets, keyword routing, escalation and the lead agent) is built; the real lead experiment runs (HANDOFF 17.5) are still to do. Milestone 3 (observability: usage capture, `cork stats`, `/metrics`) is built; OpenTelemetry tracing (18.5) is left for later, as the spec plans.

@@ -57,7 +57,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Write a starter workers.toml, models.toml and cork-skill.md (21.3).
+    /// Write a starter workers.toml and models.toml (21.3).
     Init {
         /// Write them in <home> (~/.config/cork) instead of this folder.
         #[arg(long)]
@@ -65,6 +65,14 @@ enum Cmd {
         /// Overwrite files that are already there.
         #[arg(long)]
         force: bool,
+    },
+    /// Print a built-in agent skill, list them, or install one (22).
+    #[command(args_conflicts_with_subcommands = true)]
+    Skill {
+        #[command(subcommand)]
+        action: Option<SkillCmd>,
+        /// `worker`, `lead` or `client`. Without it, list the skills.
+        name: Option<String>,
     },
     /// Run the daemon: in the foreground, or with --detach in the background.
     #[command(args_conflicts_with_subcommands = true)]
@@ -442,9 +450,62 @@ enum TaskCmd {
         /// still write usage to $CORK_USAGE.
         #[arg(long, value_name = "PARSER")]
         usage: Option<usage::Parser>,
+        /// The built-in skill to hand the command as $CORK_SKILL: `worker`,
+        /// `lead` or `client`. Default: `lead` for a task in features/, else
+        /// `worker`.
+        #[arg(long, value_parser = parse_skill)]
+        skill: Option<String>,
         #[arg(last = true, required = true)]
         command: Vec<String>,
     },
+}
+
+/// `cork skill`, `cork skill <name>`, `cork skill install <name>` (22). The
+/// skills are built in, so none of these needs the daemon.
+fn skill_cmd(
+    action: Option<&SkillCmd>,
+    name: Option<&str>,
+    json: bool,
+) -> Result<i32, ClientError> {
+    use cork_core::skills;
+    let find = |n: &str| skills::get(n).ok_or_else(|| usage(parse_skill(n).unwrap_err()));
+    match (action, name) {
+        (Some(SkillCmd::Install { name, dir }), _) => {
+            let skill = find(name)?;
+            let dir = match dir {
+                Some(d) => d.clone(),
+                None => std::env::var_os("HOME")
+                    .map(|h| PathBuf::from(h).join(".claude").join("skills"))
+                    .ok_or_else(|| usage("HOME is not set; pass --dir"))?,
+            };
+            let folder = dir.join(skill.dir);
+            std::fs::create_dir_all(&folder).map_err(internal)?;
+            let path = folder.join("SKILL.md");
+            std::fs::write(&path, skill.text).map_err(internal)?;
+            println!("wrote {}", path.display());
+            println!("run this again after upgrading cork, to keep it current");
+        }
+        (None, Some(n)) => print!("{}", find(n)?.text),
+        (None, None) if json => {
+            let list: Vec<Value> = skills::SKILLS
+                .iter()
+                .map(|s| serde_json::json!({"name": s.name, "summary": s.summary}))
+                .collect();
+            println!("{}", serde_json::to_string_pretty(&list).map_err(internal)?);
+        }
+        (None, None) => {
+            for s in skills::SKILLS {
+                println!("{:<8} {}", s.name, s.summary);
+            }
+        }
+    }
+    Ok(0)
+}
+
+fn parse_skill(s: &str) -> Result<String, String> {
+    cork_core::skills::get(s)
+        .map(|k| k.name.to_string())
+        .ok_or_else(|| format!("no skill `{s}`; Cork has {}", cork_core::skills::names()))
 }
 
 #[derive(Args)]
@@ -460,6 +521,18 @@ struct ReadyArgs {
     from: Option<String>,
     #[arg(long, value_parser = parse_duration)]
     wait: Option<Duration>,
+}
+
+#[derive(Subcommand)]
+enum SkillCmd {
+    /// Write a skill where Claude Code finds it: <dir>/<folder>/SKILL.md.
+    Install {
+        /// `worker`, `lead` or `client`.
+        name: String,
+        /// Default: ~/.claude/skills.
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -574,6 +647,9 @@ async fn main_inner(cli: Cli) -> Result<i32, ClientError> {
     let home = home::cork_home();
     // Commands that do not talk to a daemon.
     match &cli.cmd {
+        Cmd::Skill { action, name } => {
+            return skill_cmd(action.as_ref(), name.as_deref(), cli.json);
+        }
         Cmd::Init { global, force } => {
             let dir = if *global {
                 home.clone()
@@ -742,7 +818,11 @@ async fn main_inner(cli: Cli) -> Result<i32, ClientError> {
     let json = cli.json;
 
     match cli.cmd {
-        Cmd::Serve { .. } | Cmd::Init { .. } | Cmd::Token { .. } | Cmd::Stats { .. } => {
+        Cmd::Serve { .. }
+        | Cmd::Init { .. }
+        | Cmd::Skill { .. }
+        | Cmd::Token { .. }
+        | Cmd::Stats { .. } => {
             unreachable!()
         }
         Cmd::Debug {
@@ -1277,6 +1357,7 @@ async fn tasks(
             looping,
             max_runtime,
             usage: usage_parser,
+            skill,
             command,
         } => {
             let target = match (id, &r.ready) {
@@ -1301,6 +1382,7 @@ async fn tasks(
                     command,
                     json,
                     usage: usage_parser,
+                    skill,
                 },
             )
             .await);
