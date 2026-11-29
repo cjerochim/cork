@@ -442,11 +442,17 @@ fn a_crash_loop_pauses_only_its_pool() {
     // The good pool keeps working.
     let g = create(&e, "good", "fine", &[]);
     e.wait_state(&g, "completed", Duration::from_secs(10));
-    // One message names the pool.
+    // One message names the pool. (The fleet's rosters share the channel.)
     until("the fleet message", Duration::from_secs(5), || {
         let page = e.json(&["read", "cork/fleet"]);
-        page["messages"].as_array().unwrap().len() == 1
-            && page["messages"][0]["text"]
+        let paused: Vec<&Value> = page["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["labels"]["fleet.roster"].is_null())
+            .collect();
+        paused.len() == 1
+            && paused[0]["text"]
                 .as_str()
                 .unwrap()
                 .contains("pool bad is paused")
@@ -980,4 +986,62 @@ fn pattern_pools_route_report_overlaps_and_explain() {
     assert!(!o.status.success());
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(err.contains("only the lead pool takes"), "{err}");
+}
+
+/// The roster messages the fleet posted to `cork/fleet`, oldest first.
+fn rosters(e: &Env) -> Vec<Value> {
+    e.ok(&["export"])
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|ev| {
+            ev["type"] == "MessagePosted" && ev["data"]["labels"]["fleet.roster"].is_string()
+        })
+        .map(|ev| ev["data"]["data"].clone())
+        .collect()
+}
+
+#[test]
+fn the_fleet_posts_its_pools_so_the_board_knows_them_before_any_task() {
+    let e = Env::new();
+    let mut f = Fleet::up(
+        &e,
+        "r",
+        "[pool.p]\nmodel = \"haiku\"\nselect = \"work/\"\ncount = 2\n",
+    );
+    // No task yet: the roster alone says which pools are there.
+    until("roster up", Duration::from_secs(10), || {
+        !rosters(&e).is_empty()
+    });
+    let r = rosters(&e)[0].clone();
+    assert_eq!(r["fleet"], "r");
+    assert_eq!(r["up"], true);
+    assert_eq!(r["pools"][0]["name"], "p");
+    assert_eq!(r["pools"][0]["model"], "haiku");
+    assert_eq!(
+        r["pools"][0]["workers"],
+        serde_json::json!(["r-p-1", "r-p-2"])
+    );
+
+    // A change is posted once; no change, no new post.
+    f.ctl(&e, &["scale", "p", "1"]);
+    until("scaled roster", Duration::from_secs(10), || {
+        rosters(&e).len() == 2
+    });
+    assert_eq!(
+        rosters(&e)[1]["pools"][0]["workers"],
+        serde_json::json!(["r-p-1"])
+    );
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(
+        rosters(&e).len(),
+        2,
+        "an unchanged roster is not posted again"
+    );
+
+    // Stopping says the pools are no longer available.
+    f.ctl(&e, &["down"]);
+    assert_eq!(f.wait_exit(Duration::from_secs(10)), 0);
+    let last = rosters(&e).last().cloned().unwrap();
+    assert_eq!(last["up"], false);
+    assert_eq!(last["pools"][0]["name"], "p");
 }

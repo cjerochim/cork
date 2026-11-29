@@ -222,13 +222,33 @@ export function closed(s, view = {}) {
   });
 }
 
-// Each pool with how many of its known workers hold a task now.
+// Each pool with how many of its workers hold a task now. Pools a running
+// fleet announced come first and show even when idle; `state` says whether
+// they are available: up, paused, or offline once their fleet stopped.
+// Pools only known from usage replies keep the old count of seen workers.
 export function pools(s) {
   const out = new Map();
+  const entry = (key, pool) => {
+    if (!out.has(key)) out.set(key, { pool, name: key, busy: 0, total: 0, state: null });
+    return out.get(key);
+  };
+  const rostered = new Set();
+  for (const f of s.fleets.values()) {
+    for (const p of f.pools) {
+      const e = entry(p.name, p.name);
+      if (f.up) {
+        e.total += p.workers.length;
+        e.state = p.paused && e.state !== 'up' ? 'paused' : 'up';
+        for (const w of p.workers) rostered.add(w);
+      } else if (!e.state) {
+        e.state = 'offline';
+      }
+    }
+  }
   for (const w of s.workers.values()) {
-    const key = w.pool || 'pool unknown';
-    if (!out.has(key)) out.set(key, { pool: w.pool, name: key, busy: 0, total: 0 });
-    out.get(key).total++;
+    if (rostered.has(w.profile)) continue;
+    const e = entry(w.pool || 'pool unknown', w.pool);
+    if (e.state === null) e.total++;
   }
   for (const t of s.tasks.values()) {
     if (t.state !== 'claimed' || !t.claim) continue;
@@ -236,8 +256,8 @@ export function pools(s) {
     const key = w?.pool || 'pool unknown';
     if (out.has(key)) out.get(key).busy++;
   }
-  return [...out.values()].sort((a, b) =>
-    (a.pool === null) - (b.pool === null) || a.name.localeCompare(b.name));
+  const rank = (p) => (p.state === 'offline' ? 2 : p.pool === null ? 3 : 0);
+  return [...out.values()].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
 }
 
 export function channels(s) {
@@ -279,6 +299,8 @@ export function sentence(s, e) {
     const t = s.tasks.get(m.thread_id || e.thread_id);
     const where = t ? t.title : m.channel || e.channel;
     if ((m.labels || {}).usage === 'attempt') return { who, text: `reported usage on ${where}` };
+    const r = (m.labels || {})['fleet.roster'] && m.data;
+    if (r?.fleet) return { who: `fleet ${r.fleet}`, text: r.up ? `is up with ${(r.pools || []).map((p) => p.name).join(', ')}` : 'stopped' };
     return { who, text: m.id === m.thread_id ? `posted in ${m.channel}` : `replied on ${where}` };
   }
   const id = e.stream.startsWith('task:') ? e.stream.slice(5) : '';

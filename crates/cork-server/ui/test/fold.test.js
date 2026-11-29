@@ -151,7 +151,7 @@ test('closed and pools', () => {
   const c = Object.fromEntries(closed(s).map((x) => [x.key, x.count]));
   assert.deepEqual(c, { failed: 1, canceled: 1 });
   const p = pools(s);
-  assert.deepEqual(p.find((x) => x.pool === 'rust'), { pool: 'rust', name: 'rust', busy: 1, total: 1 });
+  assert.deepEqual(p.find((x) => x.pool === 'rust'), { pool: 'rust', name: 'rust', busy: 1, total: 1, state: null });
   assert.equal(p.at(-1).pool, null, 'unknown pool sorts last');
 });
 
@@ -215,4 +215,33 @@ test('the timeline has a lane per worker with a bar per run', () => {
   const far = timeline(s, { now: last + 48 * 3_600_000, span: '1h' });
   const left = far.lanes.flatMap((l) => l.bars.map((b) => b.outcome));
   assert.deepEqual(left, ['running'], 'finished runs fall out of the window; the one still running stays');
+});
+
+// A roster message as the fleet posts it to cork/fleet (see the fleet test
+// `the_fleet_posts_its_pools_so_the_board_knows_them_before_any_task`).
+const rosterEvent = (position, up, pools, fleet = 'demo') => ({
+  position, stream: `thread:R${position}`, type: 'MessagePosted', at: 1000 * position, actor: 'chris',
+  data: { id: `R${position}`, thread_id: `R${position}`, channel: 'cork/fleet', text: 'roster',
+    labels: { 'fleet.roster': up ? 'up' : 'down' }, data: { fleet, up, pools } },
+});
+
+test('a running fleet shows its pools before any task, idle ones too', () => {
+  const s = fold([rosterEvent(1, true, [
+    { name: 'dummy', model: 'dummy', workers: ['demo-dummy-1'] },
+    { name: 'haiku', model: 'haiku', workers: ['demo-haiku-1', 'demo-haiku-2'] },
+  ])]);
+  assert.deepEqual(pools(s).map((p) => [p.name, p.state, p.busy, p.total]),
+    [['dummy', 'up', 0, 1], ['haiku', 'up', 0, 2]]);
+  assert.equal(s.workers.get('demo-haiku-2').pool, 'haiku', 'workers get their pool without a usage reply');
+  assert.equal(s.workers.get('demo-dummy-1').model, 'dummy');
+});
+
+test('a stopped fleet shows its pools as offline; the latest roster wins', () => {
+  const pool = [{ name: 'haiku', model: 'haiku', workers: ['demo-haiku-1'] }];
+  const down = fold([rosterEvent(1, true, pool), rosterEvent(2, false, [{ name: 'haiku', model: 'haiku', workers: [] }])]);
+  assert.deepEqual(pools(down).map((p) => [p.name, p.state, p.total]), [['haiku', 'offline', 0]]);
+  const back = fold([rosterEvent(3, true, pool)], down);
+  assert.equal(pools(back)[0].state, 'up');
+  const paused = fold([rosterEvent(1, true, [{ ...pool[0], paused: true }])]);
+  assert.equal(pools(paused)[0].state, 'paused');
 });
