@@ -194,12 +194,14 @@ function nav(m) {
 }
 
 function pools(m) {
-  if (!m.pools.length) return '<div class="row muted">No workers seen yet</div>';
+  if (!m.pools.length) return '<div class="row muted">No pools yet. Run <code>cork workers up</code></div>';
   return m.pools
     .map((p) => {
       const on = p.pool && m.ui.pool === p.pool ? ' on' : '';
       const act = p.pool ? `data-act="pool" data-pool="${h(p.pool)}"` : 'disabled';
-      return `<button class="row${on}" ${act}><span class="sw ${m.colour(p.pool)}"></span>${h(p.name)}<span class="end">${p.busy}/${p.total} busy</span></button>`;
+      const end = p.state === 'offline' ? 'offline' : p.state === 'paused' ? 'paused' : `${p.busy}/${p.total} busy`;
+      const cls = p.state === 'offline' ? ' off' : p.state === 'paused' ? ' paused' : '';
+      return `<button class="row${on}${cls}" ${act} title="${p.state === 'offline' ? 'Its fleet is not running' : p.state === 'paused' ? 'Paused after a crash loop' : ''}"><span class="sw ${m.colour(p.pool)}"></span>${h(p.name)}<span class="end">${end}</span></button>`;
     })
     .join('');
 }

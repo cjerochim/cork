@@ -1567,9 +1567,11 @@ A sidebar on the left, a top bar, the columns, and a one-line event strip along 
 
 A task that has been replaced (`replaces`) shows a small "retried as T-x" link instead of standing on its own.
 
-**Sidebar:** board name and live dot; Board, Events, Workers and Cost pages; each pool with how many of its workers are busy ("2/3 busy"); Closed counts; today's spend and the cost per finished task.
+**Sidebar:** board name and live dot; Board, Events, Workers and Cost pages; each pool with how many of its workers are busy ("2/3 busy"), "paused", or "offline" once its fleet stopped; Closed counts; today's spend and the cost per finished task.
 
 **Top bar:** the board name, a Board, List or Timeline switch, filters for pool and channel, "Hide done", and the theme button. The chosen view is remembered.
+
+**Pools come from the fleet's roster:** `cork workers up` posts a roster to `cork/fleet` (label `fleet.roster=up`, data `{fleet, up, pools: [{name, model, select, workers, paused}]}`) when it starts and whenever its pools change (reload, scale, pause), and one with `up: false` when it starts to stop. The board shows every pool from the latest roster of each fleet, idle or not, and gives each listed worker its pool and model. A fleet killed without stopping cannot post its last roster, so its pools stay "available" until it next starts. Pools known only from usage replies (no roster) still show from the workers seen.
 
 **Task ids:** a card shows the short id as a chip; clicking it copies the full id, ready for `cork tasks cancel <id>`. The task panel shows the full id with a copy button.
 

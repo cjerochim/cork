@@ -185,6 +185,8 @@ struct State {
     daemon_backoff: Duration,
     /// Pools whose pause was already posted to `cork/fleet`.
     announced: BTreeSet<String>,
+    /// The last roster posted to `cork/fleet`, so it is posted only on change.
+    posted_roster: Option<Value>,
     started: Instant,
     /// Usage the wrappers reported, by (pool, model).
     usage: BTreeMap<(String, String), UsageTotals>,
@@ -257,6 +259,7 @@ pub async fn run(o: Options) -> Result<i32, String> {
             daemon_wait_until: None,
             daemon_backoff: DAEMON_FIRST_BACKOFF,
             announced: BTreeSet::new(),
+            posted_roster: None,
             started: Instant::now(),
             usage: BTreeMap::new(),
             crash_loops: BTreeMap::new(),
@@ -312,7 +315,9 @@ pub async fn run(o: Options) -> Result<i32, String> {
             break;
         }
         round(&shared).await;
+        post_roster(&shared, true).await;
     }
+    post_roster(&shared, false).await;
     let _ = std::fs::remove_file(&sock);
     eprintln!("cork workers: fleet stopped");
     Ok(0)
@@ -895,6 +900,82 @@ async fn announce(shared: &Shared) {
         if let Err(e) = client.post_message(FLEET_CHANNEL, &m, None).await {
             eprintln!("cork workers: could not post to {FLEET_CHANNEL}: {e}");
         }
+    }
+}
+
+/// The label on roster messages in `cork/fleet`; its value is `up` or `down`.
+pub const ROSTER_LABEL: &str = "fleet.roster";
+
+/// What this fleet offers the board right now: its pools, their models and
+/// the profiles of their live workers. The board shows pools from this, so
+/// an idle pool is still seen as available (HANDOFF 20).
+fn roster(st: &State, up: bool) -> Value {
+    let pools: Vec<Value> = st
+        .pools
+        .iter()
+        .filter(|(_, p)| !p.removed)
+        .map(|(n, p)| {
+            json!({
+                "name": n,
+                "model": p.spec.model.name,
+                "select": p.spec.select.to_param(),
+                "workers": if up { p.live().map(|w| w.profile.clone()).collect::<Vec<_>>() } else { vec![] },
+                "paused": p.paused.is_some(),
+            })
+        })
+        .collect();
+    json!({"fleet": st.fleet.name, "up": up, "pools": pools})
+}
+
+fn roster_text(r: &Value) -> String {
+    let fleet = r["fleet"].as_str().unwrap_or("");
+    if r["up"] != true {
+        return format!("Fleet {fleet} is down.");
+    }
+    let pools: Vec<String> = r["pools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|p| {
+            let n = p["workers"].as_array().map_or(0, |w| w.len());
+            format!(
+                "{} ({} {}, {})",
+                p["name"].as_str().unwrap_or(""),
+                n,
+                if n == 1 { "worker" } else { "workers" },
+                p["model"].as_str().unwrap_or("")
+            )
+        })
+        .collect();
+    format!("Fleet {fleet} is up: {}.", pools.join(", "))
+}
+
+/// Post the roster to `cork/fleet` when it differs from the last one posted:
+/// on start, reload, scale, pause, and `up = false` as the fleet stops.
+async fn post_roster(shared: &Shared, up: bool) {
+    let r = {
+        let st = shared.state.lock().await;
+        let r = roster(&st, up && st.shutdown.is_none());
+        if st.posted_roster.as_ref() == Some(&r) {
+            return;
+        }
+        r
+    };
+    let mut labels = cork_core::Labels::new();
+    labels.insert(
+        ROSTER_LABEL.into(),
+        if r["up"] == true { "up" } else { "down" }.into(),
+    );
+    let m = cork_api::PostMessage {
+        text: roster_text(&r),
+        labels,
+        data: Some(r.clone()),
+    };
+    let client = shared.client.lock().await.clone();
+    match client.post_message(FLEET_CHANNEL, &m, None).await {
+        // Remember it only once it landed, so a board that was down hears it later.
+        Ok(_) => shared.state.lock().await.posted_roster = Some(r),
+        Err(e) => eprintln!("cork workers: could not post the roster to {FLEET_CHANNEL}: {e}"),
     }
 }
 
@@ -1531,6 +1612,7 @@ mod tests {
             daemon_wait_until: None,
             daemon_backoff: DAEMON_FIRST_BACKOFF,
             announced: BTreeSet::new(),
+            posted_roster: None,
             started: Instant::now(),
             usage: BTreeMap::new(),
             crash_loops: BTreeMap::new(),

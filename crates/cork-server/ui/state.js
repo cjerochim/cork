@@ -7,6 +7,7 @@ export function empty() {
     head: 0,
     tasks: new Map(), // id -> task
     workers: new Map(), // profile -> { profile, pool, model, seen_at }
+    fleets: new Map(), // fleet name -> { up, at, pools: [{ name, model, workers, paused }] }
     titles: new Map(), // thread id -> first line of its root message
     recent: [], // the last few events, newest last, for the event strip
   };
@@ -201,6 +202,10 @@ function endRun(t, at, outcome) {
 function message(s, e) {
   const m = e.data || {};
   const tid = m.thread_id || e.thread_id;
+  if ((m.labels || labels(e))['fleet.roster'] && m.data?.fleet) {
+    roster(s, m.data, e.at);
+    return;
+  }
   // The root message of a task's thread is its title.
   if (m.id && m.id === tid) {
     s.titles.set(tid, firstLine(m.text));
@@ -220,6 +225,24 @@ function message(s, e) {
     const w = seen(s, p, e.at);
     if (u.pool) w.pool = u.pool;
     if (u.model) w.model = u.model;
+  }
+}
+
+// A fleet's roster in `cork/fleet` (`fleet.roster=up|down`): the pools it
+// offers and its live workers. The latest one per fleet wins, so a pool
+// shows as available while its fleet is up, idle or not.
+function roster(s, r, at) {
+  const pools = (r.pools || []).map((p) => ({
+    name: String(p.name), model: p.model || null, workers: (p.workers || []).map(String), paused: !!p.paused,
+  }));
+  s.fleets.set(r.fleet, { up: r.up === true, at, pools });
+  if (r.up !== true) return;
+  for (const p of pools) {
+    for (const profile of p.workers) {
+      const w = seen(s, profile, at);
+      w.pool = p.name;
+      if (p.model) w.model = p.model;
+    }
   }
 }
 
