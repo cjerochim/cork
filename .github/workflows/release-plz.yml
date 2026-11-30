@@ -36,7 +36,9 @@ jobs:
           token: ${{ secrets.RELEASE_TOKEN }}
       - uses: dtolnay/rust-toolchain@stable
         if: env.RELEASE_TOKEN != ''
-      - uses: release-plz/action@v0.5
+      # Pinned to a commit, not a tag: this step holds RELEASE_TOKEN, and a
+      # moved tag would run someone else's code with it. Dependabot bumps it.
+      - uses: release-plz/action@66b324fd6c72d05d2a08568492ecdd62bfb8a62b # v0.5.148
         if: env.RELEASE_TOKEN != ''
         with:
           command: release-pr
@@ -60,7 +62,9 @@ jobs:
           token: ${{ secrets.RELEASE_TOKEN }}
       - uses: dtolnay/rust-toolchain@stable
         if: env.RELEASE_TOKEN != ''
-      - uses: release-plz/action@v0.5
+      # Pinned to a commit, not a tag: this step holds RELEASE_TOKEN, and a
+      # moved tag would run someone else's code with it. Dependabot bumps it.
+      - uses: release-plz/action@66b324fd6c72d05d2a08568492ecdd62bfb8a62b # v0.5.148
         if: env.RELEASE_TOKEN != ''
         with:
           command: release

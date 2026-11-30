@@ -19,6 +19,9 @@ on:
         description: "Size factor (1.0 is the spec's full size)"
         required: false
         default: "1.0"
+# Read-only token: these jobs only build and test.
+permissions:
+  contents: read
 jobs:
   stress:
     runs-on: ubuntu-latest
