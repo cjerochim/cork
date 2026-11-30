@@ -135,11 +135,24 @@ A small GitHub App works too and does not expire, but the token is quicker to se
 
 Merging any other PR never creates a tag (`release_always = false`). A PR whose branch starts with `release-plz-` is treated as a release PR, so only use that prefix on purpose.
 
-### 4.3 The first release, `0.3.0`
+### 4.3 How the next version is worked out
+
+Nobody types the next version. After each release, release-plz reads the commits merged since the last tag and picks the bump from their prefixes. The biggest one wins:
+
+| Commits since the last tag | Next version, from `0.3.0` |
+|---|---|
+| only `docs:`, `test:`, `ci:`, `chore:` and the like | no release PR |
+| at least one `fix:` | `0.3.1` (patch) |
+| at least one `feat:` | `0.4.0` (minor) |
+| a breaking change (`feat!:`, `fix!:`) | `0.4.0` (before 1.0, breaking is a minor bump) |
+
+So each release gets a new number, and the release PR always shows the version it will create. After `0.3.1` is tagged, the next `fix:` gives `0.3.2`, and the next `feat:` gives `0.4.0`. All crates move together. To pick a different number (say, to call a milestone `0.5.0`), change the version in the release PR before merging. These rules were checked with release-plz on a copy of the repo.
+
+### 4.4 The first release, `0.3.0`
 
 `Cargo.toml` already says `0.3.0`, and the hand-written notes sit under `## [Unreleased]` in `CHANGELOG.md`. Once `RELEASE_TOKEN` is set, the next push to `main` (for example, the README PR) makes release-plz open `chore: release v0.3.0`. That PR only adds the `## [0.3.0] - <date>` heading above the hand-written notes: the changelog template lists generated lines only when there is an earlier version. Merging it creates `v0.3.0`.
 
-### 4.4 Config files
+### 4.5 Config files
 
 | File | What it holds |
 |---|---|
@@ -151,7 +164,7 @@ Merging any other PR never creates a tag (`release_always = false`). A PR whose 
 
 To change targets or installers, edit `dist-workspace.toml` and run `dist generate` (install dist with `cargo install cargo-dist --locked --version 0.34.0`, or the version in `dist-workspace.toml`).
 
-### 4.5 Pre-releases
+### 4.6 Pre-releases
 
 To try a release before it is real, set the version in the release PR to `0.4.0-rc.1`. dist marks the GitHub release as a pre-release, and package registries will not install it by default. Then release `0.4.0` when happy.
 
