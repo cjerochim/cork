@@ -372,7 +372,7 @@ model = "haiku"
 select = "work/*/tests"
 [pool.general]
 model = "sonnet"
-select = ["**", "!features/"]
+select = ["**", "!features/", "!*/features/"]
 [pool.lead]
 model = "opus"
 select = "features/"

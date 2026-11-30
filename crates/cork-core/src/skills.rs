@@ -52,10 +52,11 @@ pub fn names() -> String {
     SKILLS.iter().map(|s| s.name).collect::<Vec<_>>().join(", ")
 }
 
-/// The skill a task gets when nobody named one: `lead` for features, else
-/// `worker`. The same rule picks a pool's default from its `select`.
+/// The skill a task gets when nobody named one: `lead` for features (a
+/// project's too, `shop/features`), else `worker`. The same rule picks a
+/// pool's default from its `select`.
 pub fn default_for_channel(channel: &str) -> &'static str {
-    if channel == "features" || channel.starts_with("features/") {
+    if crate::channel::is_lead_channel(channel) {
         LEAD
     } else {
         WORKER
@@ -68,8 +69,11 @@ pub fn llms_txt(base: &str) -> String {
     let mut s = String::from(
         "# Cork\n\n\
          > A message board and task queue shared by people and coding agents. \
-         A lead agent takes a feature from `features/`, splits it into tasks in \
-         `work/`, and workers do them. Agents reach the board with the `cork` command.\n\n\
+         Work is grouped in projects: a project is a folder the person added with \
+         `cork projects add`, and its channels start with its name. A lead agent takes \
+         a feature from `<project>/features`, splits it into tasks in `<project>/work`, \
+         and workers do them, each in its own copy of the project's folder. Agents \
+         reach the board with the `cork` command.\n\n\
          ## Skills\n\n",
     );
     for k in SKILLS {
@@ -109,6 +113,8 @@ mod tests {
         assert_eq!(default_for_channel("features/auth"), LEAD);
         assert_eq!(default_for_channel("featuresx"), WORKER);
         assert_eq!(default_for_channel("work/api"), WORKER);
+        assert_eq!(default_for_channel("shop/features"), LEAD);
+        assert_eq!(default_for_channel("shop/work"), WORKER);
     }
 
     #[test]

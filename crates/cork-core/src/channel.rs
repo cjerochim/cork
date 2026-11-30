@@ -398,6 +398,161 @@ impl From<ChannelSelector> for String {
     }
 }
 
+// ---------- projects (HANDOFF 23) ----------
+
+/// The channel features go to, alone or under a project: `shop/features`.
+pub const FEATURES: &str = "features";
+/// The channel tasks go to, alone or under a project: `shop/work`.
+pub const WORK: &str = "work";
+/// Names no project can take: `cork/` is the board's own, and `features`
+/// and `work` are the channels from before projects.
+pub const RESERVED_PROJECTS: [&str; 3] = ["cork", FEATURES, WORK];
+
+/// The project a channel says it is for, by its shape alone:
+/// `<project>/features…` or `<project>/work…`. Whether that project exists is
+/// for whoever holds the list of projects.
+pub fn project_of(channel: &str) -> Option<&str> {
+    let mut segs = channel.split('/');
+    let first = segs.next()?;
+    let second = segs.next()?;
+    ((second == FEATURES || second == WORK) && !RESERVED_PROJECTS.contains(&first)).then_some(first)
+}
+
+/// True for the channels only the lead takes: `features` and under it, and
+/// every project's `features` and under it.
+pub fn is_lead_channel(channel: &str) -> bool {
+    channel == FEATURES
+        || channel.starts_with("features/")
+        || (project_of(channel).is_some() && channel.split('/').nth(1) == Some(FEATURES))
+}
+
+impl Pattern {
+    /// True if this pattern is a lead pool's: `features/`, `*/features/` or
+    /// `<project>/features/`.
+    pub fn is_lead(&self) -> bool {
+        let lit = |s: &Segment, w: &str| matches!(s, Segment::Lit(l) if l == w);
+        match self.segs.as_slice() {
+            [f, Segment::Many] => lit(f, FEATURES),
+            [p, f, Segment::Many] => {
+                lit(f, FEATURES)
+                    && match p {
+                        Segment::One => true,
+                        Segment::Lit(l) => !RESERVED_PROJECTS.contains(&l.as_str()),
+                        Segment::Many => false,
+                    }
+            }
+            _ => false,
+        }
+    }
+
+    /// The first segment, when it is a plain name.
+    pub fn first_literal(&self) -> Option<&str> {
+        match self.segs.first() {
+            Some(Segment::Lit(l)) => Some(l),
+            _ => None,
+        }
+    }
+}
+
+impl ChannelSelector {
+    /// Could this selector take a channel only the lead takes (19.6, 23.6)?
+    /// If so, the exclusion that would keep it clear: `!features/`,
+    /// `!*/features/` or `!<project>/features/`. A lead pool's selector
+    /// (see [`Pattern::is_lead`]) is never asked.
+    pub fn reaches_lead(&self) -> Option<String> {
+        let lit = |s: &str| L::Lit(s.to_string());
+        let leads = [
+            vec![lit(FEATURES), L::Many],
+            vec![L::Project, lit(FEATURES), L::Many],
+        ];
+        for inc in &self.include {
+            let mut inc: Vec<L> = inc.segs.iter().map(L::from).collect();
+            // A `*` up front stands for a project: `*/work/` is every
+            // project's work, not `features/work`.
+            if inc.first() == Some(&L::One) {
+                inc[0] = L::Project;
+            }
+            for lead in &leads {
+                if !overlap(&inc, lead) {
+                    continue;
+                }
+                // Narrow `*/features/` to the one project a literal names.
+                let want: Vec<L> = match (&lead[0], inc.first()) {
+                    (L::Project, Some(L::Lit(p))) if !RESERVED_PROJECTS.contains(&p.as_str()) => {
+                        vec![L::Lit(p.clone()), lit(FEATURES), L::Many]
+                    }
+                    _ => lead.clone(),
+                };
+                let excluded = self.exclude.iter().any(|e| {
+                    let e: Vec<L> = e.segs.iter().map(L::from).collect();
+                    covers(&e, &want) || covers(&e, lead)
+                });
+                if !excluded {
+                    let name = match &want[0] {
+                        L::Lit(p) if want.len() == 3 => format!("!{p}/{FEATURES}/"),
+                        L::Project => format!("!*/{FEATURES}/"),
+                        _ => format!("!{FEATURES}/"),
+                    };
+                    return Some(name);
+                }
+            }
+        }
+        None
+    }
+}
+
+/// A segment, plus `Project`: one segment that is not a reserved name.
+#[derive(Clone, PartialEq)]
+enum L {
+    Lit(String),
+    One,
+    Many,
+    Project,
+}
+
+impl From<&Segment> for L {
+    fn from(s: &Segment) -> Self {
+        match s {
+            Segment::Lit(l) => L::Lit(l.clone()),
+            Segment::One => L::One,
+            Segment::Many => L::Many,
+        }
+    }
+}
+
+/// Can one segment match both `a` and `b`?
+fn meet(a: &L, b: &L) -> bool {
+    match (a, b) {
+        (L::Lit(x), L::Lit(y)) => x == y,
+        (L::Lit(x), L::Project) | (L::Project, L::Lit(x)) => {
+            !RESERVED_PROJECTS.contains(&x.as_str())
+        }
+        _ => true,
+    }
+}
+
+/// Is there a channel both patterns match?
+fn overlap(a: &[L], b: &[L]) -> bool {
+    match (a.first(), b.first()) {
+        (None, None) => true,
+        (Some(L::Many), _) => overlap(&a[1..], b) || (!b.is_empty() && overlap(a, &b[1..])),
+        (_, Some(L::Many)) => overlap(a, &b[1..]) || (!a.is_empty() && overlap(&a[1..], b)),
+        (None, _) | (_, None) => false,
+        (Some(x), Some(y)) => meet(x, y) && overlap(&a[1..], &b[1..]),
+    }
+}
+
+/// Does `e` match every channel `l` matches?
+fn covers(e: &[L], l: &[L]) -> bool {
+    match (e.first(), l.first()) {
+        (None, None) => true,
+        (Some(L::Many), _) => covers(&e[1..], l) || (!l.is_empty() && covers(e, &l[1..])),
+        (_, Some(L::Many)) | (None, _) | (_, None) => false,
+        (Some(L::One), Some(_)) => covers(&e[1..], &l[1..]),
+        (Some(x), Some(y)) => x == y && covers(&e[1..], &l[1..]),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -598,5 +753,41 @@ mod tests {
         let back: ChannelSelector = serde_json::from_str(&j).unwrap();
         assert_eq!(back, s);
         assert!(serde_json::from_str::<ChannelSelector>("\"work-*\"").is_err());
+    }
+
+    #[test]
+    fn projects_by_shape() {
+        assert_eq!(project_of("shop/work"), Some("shop"));
+        assert_eq!(project_of("shop/features/x"), Some("shop"));
+        assert_eq!(project_of("shop/notes"), None);
+        assert_eq!(project_of("work/shop"), None);
+        assert_eq!(project_of("features"), None);
+        assert!(is_lead_channel("features"));
+        assert!(is_lead_channel("features/x"));
+        assert!(is_lead_channel("shop/features"));
+        assert!(is_lead_channel("shop/features/a"));
+        assert!(!is_lead_channel("shop/work"));
+        assert!(!is_lead_channel("work/features"));
+        let lead = |s: &str| Pattern::parse(s).unwrap().is_lead();
+        assert!(lead("features/"));
+        assert!(lead("*/features/"));
+        assert!(lead("shop/features/"));
+        assert!(!lead("work/features/"));
+        assert!(!lead("*/features"));
+        assert!(!lead("**"));
+        let reach = |s: &str| ChannelSelector::parse(s).unwrap().reaches_lead();
+        assert_eq!(reach("*/work/"), None);
+        assert_eq!(reach("work/"), None);
+        assert_eq!(reach("work/*/tests"), None);
+        assert_eq!(reach("**").as_deref(), Some("!features/"));
+        assert_eq!(reach("*/tests"), None);
+        assert_eq!(reach("*/**").as_deref(), Some("!*/features/"));
+        assert_eq!(reach("**,!features/").as_deref(), Some("!*/features/"));
+        assert_eq!(reach("**,!features/,!*/features/"), None);
+        assert_eq!(reach("shop/").as_deref(), Some("!shop/features/"));
+        assert_eq!(reach("shop/,!shop/features/"), None);
+        assert_eq!(reach("shop/,!*/features/"), None);
+        assert_eq!(reach("ci/**").as_deref(), Some("!ci/features/"));
+        assert_eq!(reach("features/x/").as_deref(), Some("!features/"));
     }
 }

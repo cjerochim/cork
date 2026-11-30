@@ -246,12 +246,16 @@ fn build_pool(
     };
     let select = ChannelSelector::parse_all(&parts)
         .map_err(|e| format!("pool `{name}`: select: {}", e.message))?;
-    // The lead stays alone on features: only a pool that names `features/`
-    // may match it. Any other pool must keep clear of it or exclude it.
-    if select.may_reach(LEAD_CHANNEL) && !select.names_subtree(LEAD_CHANNEL) {
+    // The lead stays alone on features, every project's included (19.6,
+    // 23.6): only a pool that names `features/`, `*/features/` or
+    // `<project>/features/` may match them. Any other pool must keep clear
+    // of them or exclude them.
+    let lead = select.includes().iter().any(|p| p.is_lead());
+    if !lead && let Some(exclude) = select.reaches_lead() {
+        let channel = exclude.trim_start_matches('!');
         return Err(format!(
-            "pool `{name}`: select `{select}` can match {LEAD_CHANNEL}/, which only the lead pool takes; \
-             add \"!{LEAD_CHANNEL}/\" to its select, or name \"{LEAD_CHANNEL}/\" to make it the lead pool"
+            "pool `{name}`: select `{select}` can match {channel}, which only the lead pool takes; \
+             add \"{exclude}\" to its select, or name \"{channel}\" to make it the lead pool"
         ));
     }
     let count = p.count.unwrap_or(1);
@@ -303,7 +307,7 @@ fn build_pool(
             ));
         }
         Some(s) => s.clone(),
-        None if select.names_subtree(LEAD_CHANNEL) => cork_core::skills::LEAD.to_string(),
+        None if lead => cork_core::skills::LEAD.to_string(),
         None => cork_core::skills::WORKER.to_string(),
     };
     let dur = |what: &str, s: &Option<String>| -> Result<Option<Duration>, String> {
@@ -465,7 +469,7 @@ model = "opus"
 select = "features/"
 [pool.fast]
 model = "haiku"
-select = ["**", "!features/"]
+select = ["**", "!features/", "!*/features/"]
 [pool.review]
 model = "reviewer"
 select = "work/"
@@ -567,8 +571,8 @@ keywords = ["rust"]
                 "only the lead pool takes",
             ),
             (
-                "[pool.a]\nmodel = \"haiku\"\nselect = [\"*/tests\"]",
-                "add \"!features/\"",
+                "[pool.a]\nmodel = \"haiku\"\nselect = [\"*/**\"]",
+                "add \"!*/features/\"",
             ),
             (
                 "[pool.a]\nmodel = \"haiku\"\nselect = \"features/x/\"",
@@ -593,10 +597,10 @@ name = "dev"
 models = "m"
 [pool.tests]
 model = "haiku"
-select = ["work/*/tests", "ci/**"]
+select = ["work/*/tests", "ci/**", "!ci/features/"]
 [pool.general]
 model = "sonnet"
-select = ["**", "!features/"]
+select = ["**", "!features/", "!*/features/"]
 [pool.lead]
 model = "opus"
 select = "features/"
@@ -604,10 +608,31 @@ select = "features/"
         let f = Fleet::parse(w, EXAMPLE).unwrap();
         let t = &f.pools["tests"].select;
         assert!(t.matches("work/api/tests") && t.matches("ci/x/y") && !t.matches("work/tests"));
-        assert_eq!(t.to_param(), "ci/,work/*/tests");
+        assert_eq!(t.to_param(), "ci/,work/*/tests,!ci/features/");
         let g = &f.pools["general"].select;
         assert!(g.matches("work/a") && !g.matches("features/x"));
         assert!(f.pools["lead"].select.matches("features/x"));
+        assert!(!g.matches("shop/features") && g.matches("shop/work"));
+    }
+
+    #[test]
+    fn every_projects_features_is_the_leads() {
+        let head = "[fleet]\nname = \"dev\"\nmodels = \"m\"\n";
+        let ok = |p: &str| Fleet::parse(&format!("{head}{p}"), EXAMPLE);
+        let f = ok("[pool.lead]\nmodel = \"opus\"\nselect = \"*/features/\"\n[pool.w]\nmodel = \"haiku\"\nselect = \"*/work/\"").unwrap();
+        assert_eq!(f.pools["lead"].skill, "lead");
+        assert_eq!(f.pools["w"].skill, "worker");
+        let f = ok("[pool.shop]\nmodel = \"opus\"\nselect = \"shop/features/\"").unwrap();
+        assert_eq!(f.pools["shop"].skill, "lead");
+        for (select, want) in [
+            ("\"shop/\"", "!shop/features/"),
+            ("[\"**\", \"!features/\"]", "!*/features/"),
+            ("\"**\"", "!features/"),
+        ] {
+            let e = ok(&format!("[pool.a]\nmodel = \"haiku\"\nselect = {select}")).unwrap_err();
+            assert!(e.contains(want), "{select}: {e}");
+        }
+        assert!(ok("[pool.a]\nmodel = \"haiku\"\nselect = [\"shop/\", \"!*/features/\"]").is_ok());
     }
 
     #[test]
