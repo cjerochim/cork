@@ -1942,27 +1942,7 @@ The client never registers a repo on its own: adding a project is the person say
 3. Delete the old `workers.toml` and `models.toml` from the project folder, so the local one stops winning. `cork workers up` warns while a local one shadows the central one.
 4. Post new features to `features/<project>`. Tasks already in `features` or `work` finish as before.
 
-### 23.11 Pros and cons
-
-**Pros**
-
-- One board, one fleet, one config, started once. Every project's channels in one place, with a filter per project.
-- One rule: the channel says the project. It reuses what exists (channel patterns, pool `select`, the lead-only rule, escalation keeping the channel) instead of adding a second routing system.
-- Declarative: a project is declared once in `projects.toml`, a task declares its project by where it is posted, and the wrapper does the moving. No agent is told to `cd` or make a worktree.
-- Safer than today: agents no longer work in the person's own checkout, and only in repos the person registered.
-- Nothing breaks: tasks without a project, local `workers.toml` files and `cwd =` all work as now.
-
-**Cons**
-
-- One fleet is shared by every project, so a big feature in one repo can keep workers from another. Mitigation: pools can select a project (`work/shop/`), and `max_children` still caps each feature. Fair sharing between projects is not in this version.
-- Worktrees fill disk, one per attempt, until `cork projects prune` runs.
-- The project rides on the channel name, so moving a task to another project means a new task, the same as moving channels today.
-- Every machine that runs workers needs its own `projects.toml` with the same names. Fine for one laptop; a second machine needs the same `cork projects add`.
-- The worker skill and lead skill change, so fleets running an older `cork` and a newer one side by side would disagree about who makes the worktree. Upgrade both together.
-
-**Not chosen:** a `project=` label instead of the channel. It would leave channels as they are, but pools could not select a project, the board would need a second grouping next to channels, and the lead would have to copy the label onto every child. The channel already does all three.
-
-### 23.12 Done when
+### 23.11 Done when
 
 1. `cork init`, `cork serve --detach` and `cork workers up --detach`, run from any folder, use `~/.config/cork`, and `workers up` names the config it loaded.
 2. `cork projects add` refuses a non-repo path and the reserved names, and `cork tasks create` refuses an unknown project with a suggestion.
