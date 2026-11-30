@@ -30,7 +30,7 @@ Cork looks for the catalog in this order:
 2. The catalog named by the fleet config: `--config FILE`, `CORK_WORKERS`, `./workers.toml` in the current folder, or `~/.config/cork/workers.toml`.
 3. `./models.toml` in the current folder, then `~/.config/cork/models.toml` (or `.json`).
 
-`cork init` writes a starter `workers.toml` and `models.toml` in the current folder (`--global` for `~/.config/cork`). Its dummy pool runs as soon as it is written; its Haiku, Sonnet and lead pools are there, commented out (HANDOFF 21.3).
+`cork init` writes a starter `workers.toml` and `models.toml` in `~/.config/cork`, the one fleet for every project (`--here` for the current folder). `cork workers up` says which config it loaded, and warns when one in the current folder hides the one in `~/.config/cork`. Its dummy pool runs as soon as it is written; its Haiku, Sonnet and lead pools are there, commented out (HANDOFF 21.3).
 
 Rules the catalog enforces:
 
@@ -103,7 +103,7 @@ max_workers = 12           # cap across all pools (default 16)
 
 [pool.fast]
 model = "haiku"
-select = "work/"           # channel selector, or a list: ["work/*/tests", "ci/**"]
+select = "*/work/"         # channel selector, or a list: ["*/work/*/tests", "shop/work/"]
 count = 5                  # initial size
 min = 0                    # bounds for scale and autoscale (max defaults to max_workers)
 max = 10
@@ -113,7 +113,7 @@ max_runtime = "2h"
 # usage = "claude-json"    # override the model's usage parser
 # keywords = ["docs"]      # narrow what this pool takes
 # env = { KEY = "v" }      # added to the command's environment
-# cwd = "../repo"          # relative to this file
+# cwd = "../repo"          # relative to this file; only for tasks with no project
 # from = "*"               # whose tasks: default the fleet's person, "*" for anyone
 # exclusive = true         # only tasks that ask for this model's top tier
 
@@ -181,20 +181,22 @@ Every write uses an idempotency key made from the old id, so running it again af
 
 ## Leading a feature
 
-A lead is one more pool, on the strongest model, selecting only `features/`. Worker pools never select `features/`, so only the lead takes features. Cork checks this: `workers up` and `reload` refuse a pool that could match `features/` unless its `select` names `features/` (it is the lead) or excludes it with `"!features/"`:
+A lead is one more pool, on the strongest model, selecting only features: every project's (`*/features/`), one project's (`shop/features/`), or the old top-level `features/`. Worker pools never select features, so only the lead takes them. Cork checks this: `workers up` and `reload` refuse a pool that could match any features channel unless its `select` names one (it is the lead) or excludes it. The error names the exclusion to add, such as `"!*/features/"` or `"!shop/features/"`:
 
 ```toml
 [pool.general]
 model = "sonnet"
-select = ["**", "!features/"]   # everything except features
+select = ["**", "!features/", "!*/features/"]   # everything except features
 
 [pool.lead]
 model = "opus"
-select = "features/"
+select = "*/features/"
 count = 1
 lease = "30m"
-# skill = "lead" is the default for the pool on features/
+# skill = "lead" is the default for the pool on features
 ```
+
+A `*` at the start of a pattern stands for a project, so `*/work/` is every project's work and never reaches the old `features/`. The lead creates its children in `$CORK_PROJECT/work`.
 
 The lead runs its model's usual command, the same one workers run. Only the skill differs: `cork tasks run` hands each agent its pool's skill as `$CORK_SKILL`, and the command pastes it in with `--append-system-prompt "$(cat "$CORK_SKILL")"` (see Skills below).
 

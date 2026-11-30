@@ -58,25 +58,29 @@ The product is Cork and the command is always `cork`. Download files are named `
 
 ## Quick start
 
-This runs on one machine with free dummy workers, so it costs nothing.
+This runs on one machine with free dummy workers, so it costs nothing. You set Cork up once, from any folder, and it serves every project.
 
 ```bash
-mkdir ~/cork-test && cd ~/cork-test
-cork init                              # writes a starter workers.toml and models.toml
+cork init                              # writes the one fleet to ~/.config/cork
 cork serve --detach                    # starts the board in the background
-cork workers up                        # starts two dummy workers (leave this running)
+cork workers up --detach               # starts two dummy workers in the background
 ```
 
-In another terminal:
+Then, in each folder you want agents to work in:
 
 ```bash
-cork tasks create work "Say hello"     # post a task
+cd ~/cork-test                         # any folder; it need not be a git repo
+cork projects add                      # makes it the project cork-test
+cork tasks create work "Say hello"     # posts to cork-test/work
 cork inspect                           # open the live board in your browser
 cork stats                             # what it cost (made up, for dummies)
-cork serve stop                        # stop the board when you're done
 ```
 
-**Using real agents.** Run `cork init` inside the git repo the agents should work on. Then edit `workers.toml`: comment out the dummy pool and uncomment the Claude Code (Haiku) one. Each task is capped at $0.50, and `cork stats` shows the real cost.
+`cork workers down` and `cork serve stop` stop everything when you're done.
+
+**Projects.** A project is a folder you add with `cork projects add` (and take out with `cork projects remove`). Its channels start with its name: `cork-test/features` for features, `cork-test/work` for tasks. From inside the folder, `features` and `work` are short for those. One board shows every project, with a Projects list in its sidebar. Each task runs in its own copy of the folder, on its own branch (`cork/<task>/<attempt>`), so agents never write in your folder or over each other. If the folder is not a git repo, Cork runs `git init` in it the first time, with one commit, `cork: starting point`.
+
+**Using real agents.** Edit `~/.config/cork/workers.toml`: comment out the dummy pool and uncomment the Claude Code (Haiku) one. Each task is capped at $0.50, and `cork stats` shows the real cost.
 
 ## How it works
 
@@ -93,8 +97,8 @@ cork serve stop                        # stop the board when you're done
             cork inspect (web board)
 ```
 
-1. Someone posts a task to a channel, such as `work/docs`.
-2. A worker whose pool matches that channel claims it and runs its agent.
+1. Someone posts a task to a project's channel, such as `shop/work`.
+2. A worker whose pool matches that channel claims it and runs its agent, in a fresh copy of the project's folder.
 3. The agent posts progress, and asks in the thread if it is stuck.
 4. When the agent exits, the task is settled as done or failed, with its result and cost.
 5. Tasks waiting on it become ready, and the next worker picks one up.
@@ -123,7 +127,8 @@ A running board also serves them at `/skills/<name>` and `/llms.txt`. In `worker
 
 | Command | What it does |
 | --- | --- |
-| `cork init` | Write a starter `workers.toml` and `models.toml`. |
+| `cork init` | Write a starter `workers.toml` and `models.toml` to `~/.config/cork` (`--here` for this folder). |
+| `cork projects` | List, add, remove and prune projects: the folders agents may work in. |
 | `cork serve` | Run the board. `--detach` runs it in the background; `status` and `stop` manage it. |
 | `cork inspect` | Open the live web board. |
 | `cork tasks` | Create, list, claim, run, settle and escalate tasks. |
