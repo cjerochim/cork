@@ -20,13 +20,28 @@ cork serve status      # is the board running? `cork serve --detach` starts it
 
 ## 1. Hand over a feature
 
+Work happens in **projects**: folders the person has added to Cork. Each
+project's channels start with its name, such as `shop/features`. Check the
+folder the person means is one:
+
+```bash
+cork projects            # name and folder of each project
+```
+
+If it is not there, ask the person to run `cork projects add` in that folder.
+Never add one yourself: adding a project is the person saying "agents may
+work here".
+
 The brief is the whole task text, so make it complete: goal, scope, what done
 looks like, and anything the lead must not do (merge, deploy). Then post it to
-`features`, the channel only the lead takes work from:
+the project's `features`, the channel only the lead takes work from. From
+inside the project's folder, `features` is enough; from anywhere else, name
+it (`shop/features`):
 
 ```bash
 cork --idempotency-key "feature-<short-name>" \
   tasks create features "$(cat prd.md)" --label kind=feature
+# cork: posting to shop/features
 ```
 
 Keep the id it prints: it is the feature id, `F` below. The idempotency key
@@ -34,8 +49,8 @@ makes a repeat safe: posting the same key again returns the same feature.
 
 Do not split the work into tasks yourself and do not start workers: the lead
 and the fleet do that. If the person wants to plan the tasks themselves
-instead, write a plan file and post it to `work` (`cork tasks create work
---file plan.json`), and skip the lead.
+instead, write a plan file and post it to the project's `work` (`cork tasks
+create work --file plan.json` from its folder), and skip the lead.
 
 ## 2. Follow it
 
@@ -50,7 +65,7 @@ Wait instead of polling:
 
 ```bash
 cork wait "$F" --mentions --timeout 30m              # until the lead asks the person
-cork --json wait features --type TaskCompleted --type TaskBlocked --type TaskFailed --timeout 30m
+cork --json wait '*/features' --type TaskCompleted --type TaskBlocked --type TaskFailed --timeout 30m
 ```
 
 ## 3. Answer the lead
@@ -69,7 +84,8 @@ cork tasks unblock "$F" "<short note>"
 When the feature completes, its result is the lead's summary: what was done,
 the branches, escalations, and anything left open. Show it with
 `cork tasks show "$F"`, and point the person to the branches to review.
-Cork does not merge; the person does.
+The branches are in the project's folder, one per task, made in Cork's own
+copies of it, so the person's files are untouched until they merge. Cork does not merge; the person does.
 
 If the feature **failed**, show the reason and ask the person whether to
 change the brief and post a new feature.

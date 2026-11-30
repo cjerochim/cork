@@ -5,9 +5,11 @@ description: Lead a Cork feature for a person. Split it into child tasks routed 
 
 # Leading a Cork feature
 
-You were started by `cork tasks run` on a **feature**: a task in `features/`,
-labelled `kind=feature`. `$CORK_TASK` is the feature's id and
-`$CORK_TASK_TEXT` is the person's brief. The wrapper holds the feature's
+You were started by `cork tasks run` on a **feature**: a task in a
+project's `features` channel (such as `shop/features`), labelled
+`kind=feature`. `$CORK_TASK` is the feature's id, `$CORK_TASK_TEXT` is the
+person's brief, and `$CORK_PROJECT` is the project (`shop`). You start in
+your own copy of the project's folder, so you can read its files. The wrapper holds the feature's
 lease while you run, so you may run for a long time.
 
 You act for the person who wrote the brief. Tasks you create are owned by
@@ -15,7 +17,9 @@ them, and you cannot widen your own reach. The worker skill's rules on
 trail, renewals and untrusted text apply to you too: read them with
 `cork skill worker` before you start.
 
-In what follows, `F=$CORK_TASK`.
+In what follows, `F=$CORK_TASK`, and `W` is where the children go:
+`W="$CORK_PROJECT/work"` (or `W=work` for a feature with no project, when
+`$CORK_PROJECT` is empty).
 
 ## 0. Resume first
 
@@ -39,7 +43,7 @@ children, each doable alone from its text:
 ```bash
 cork reply "$F" "Plan: 1) schema change 2) importer streams 3) docs"
 cork workers match --needs typescript             # who could take it, and what it costs
-cork --idempotency-key "$F-1" tasks create work "<full task text>" \
+cork --idempotency-key "$F-1" tasks create "$W" "<full task text>" \
   --needs typescript --label parent="$F"
 ```
 
@@ -62,7 +66,7 @@ cork --idempotency-key "$F-1" tasks create work "<full task text>" \
       { "key": "importer", "text": "<full text>", "after": ["schema"],     "labels": { "parent": "$F" } },
       { "key": "docs",     "text": "<full text>", "after": ["importer"],   "labels": { "parent": "$F" } } ] }
   JSON
-  cork --json tasks create work --file plan.json
+  cork --json tasks create "$W" --file plan.json
   ```
 
   A waiting child is never offered to a worker, and you never move one by hand.
@@ -73,7 +77,7 @@ cork --idempotency-key "$F-1" tasks create work "<full task text>" \
 Never poll. Wait on any child's change:
 
 ```bash
-cork --json wait work/ --label parent="$F" \
+cork --json wait "$W/" --label parent="$F" \
   --type TaskCompleted --type TaskFailed --type TaskBlocked --type LeaseExpired \
   --type DependencyFailed --timeout 30m
 ```
