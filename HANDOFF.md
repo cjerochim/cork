@@ -18,6 +18,8 @@ Read this file first. Then start at "Milestone 1".
 
 **Added 2026-11-29, built:** skills, one way for every agent: each pool names its skill (`worker`, `lead`, `client`), `cork tasks run` hands it over as `$CORK_SKILL`, and the same built-in text is printed by `cork skill`, served at `/skills/<name>` and `/llms.txt`, and installed with `cork skill install` (22). Agreed with Chris on 2026-11-29.
 
+**Added 2026-11-30, proposed, not built:** one Cork for every project: one board, one fleet and one config in `~/.config/cork`, with each feature naming its project by channel (`features/<project>`), and the wrapper running each task in its own worktree of that project's repo (23). For Chris to review.
+
 **Added 2026-11-27, planned, not built:** task dependencies and the `waiting` state, in the core (6.8). Signed off by Chris on 2026-11-27, including both decisions in 6.8.10.
 
 ---
@@ -1811,3 +1813,161 @@ Their commands still read `cork-skill.md`, or tell the lead to follow `skills/co
 4. `/skills/<name>` and `/llms.txt` answer without a token, and refuse a foreign Host.
 5. `cork init` writes no skill file, and its templates, uncommented, load with the right skill on every pool.
 6. A config that reads an old skill file gets a warning from `workers up`.
+
+## 23. One Cork for every project
+
+**Status (2026-11-30):** proposed, for Chris to review. Not built.
+
+**The goal:** one place to see every channel of every project, and one Cork to run: start the board and the fleet once, from anywhere, and hand them work for any repo on the machine. No `cork init` or `cork workers up` inside each project folder.
+
+**The picture:** Cork is one workshop. The board is its job wall, and every project's jobs hang on it. The workers are shared staff. A job card says which project it is for, and a worker walks to that project's bench, a fresh copy of its repo, before starting. Today the job card can't say where, so every worker uses the bench the fleet was started at.
+
+### 23.1 What is central today, and what is not
+
+| | Today | Why it ties Cork to a folder |
+| --- | --- | --- |
+| The board | Already central: one daemon and one database in `~/.config/cork`, whatever folder you are in. | Nothing. But every project shares `features` and `work`, so the board cannot tell projects apart. |
+| Fleet config | `./workers.toml` in the current folder wins over `~/.config/cork/workers.toml` (21.4). `cork init` writes to the current folder. | A fleet is set up per folder. |
+| Where an agent runs | The folder `cork workers up` was started in, or a fixed `cwd =` per pool. | One fleet can only work on one repo. |
+| Worktrees | The worker skill makes `../cork-<task>-<attempt>` next to that folder. | Worktrees land next to whatever folder the fleet happens to be in. |
+| A feature | `cork tasks create features "..."`: no project. | Nothing on the task says where to build it. |
+
+So the board is already the "one place". What is missing is a project on each task, and a fleet that does not care where it was started.
+
+### 23.2 Everything lives in `~/.config/cork`
+
+One folder (`CORK_HOME`, as now) holds it all:
+
+```
+~/.config/cork/
+  workers.toml      the one fleet
+  models.toml       the model catalog
+  projects.toml     the projects this machine may work on (new)
+  worktrees/        where agents work (new): worktrees/<project>/<task>-<attempt>
+  cork.db, daemon.json, serve.log   as now
+```
+
+- `cork init` writes to `~/.config/cork` by default. `cork init --here` writes into the current folder, the old way, for someone who wants a fleet per folder.
+- `cork serve --detach` and `cork workers up --detach` work from any folder and always mean the same board and fleet.
+- `./workers.toml` in the current folder still wins when it is there (21.4), so nothing that works today breaks. `cork workers up` says which config it loaded, so a stray local file is obvious.
+
+### 23.3 A project is registered once
+
+```toml
+# ~/.config/cork/projects.toml
+[project.testproject]
+path = "~/Documents/DEVELOPMENT/Agents/TestProject"
+base = "main"        # optional: the branch worktrees start from; default is the repo's current branch
+```
+
+```bash
+cork projects add ~/Documents/DEVELOPMENT/Agents/TestProject   # name from the folder: testproject
+cork projects add . --name shop                                # or name it
+cork projects                                                  # list them, with paths
+cork projects remove shop
+```
+
+- `add` refuses a path that is not a git repo, stores it fully resolved, and names it by the same rule as fleet names (21.3): lowercase, `[a-z0-9_-]`. The names `features`, `work` and `cork` are refused.
+- Like the fleet's roster (20.1), `cork projects add` and `remove` post the list to `cork/projects` (names only, never paths), so the board knows the projects without reading a file.
+
+### 23.4 A task names its project by channel
+
+The project is the second part of the channel. One rule for every task:
+
+```
+features/<project>          a feature for that project, taken by the lead
+work/<project>              its tasks, taken by workers
+work/<project>/<anything>   deeper channels work the same way
+```
+
+```bash
+cork tasks create features/testproject "$(cat prd.md)" --label kind=feature
+```
+
+- Pools do not change: `select = "work/"` and `select = "features/"` already match every project under them (19), and the lead stays alone on `features/`.
+- To keep a project to certain pools, select it: `select = "work/shop/"`. Same patterns as today.
+- `cork tasks create` refuses `features/<x>` or `work/<x>` when `x` is not a registered project, and suggests the closest name, as `--needs` does for keywords (16.6). A typo never reaches a worker.
+- A task directly in `features` or `work`, with no project, runs as today: in the pool's `cwd`, else where the fleet started.
+
+### 23.5 The wrapper takes the agent to the project
+
+`cork tasks run` already prepares everything an agent gets (`$CORK_TASK`, `$CORK_SKILL`, ...). It now also prepares where the agent stands:
+
+1. It reads the project from the task's channel and looks it up in `projects.toml`.
+2. It makes a worktree and branch, named as the worker skill names them now: branch `cork/<task>/<attempt>` from `base`, folder `~/.config/cork/worktrees/<project>/<task>-<attempt>`.
+3. It starts the agent inside that folder, with `CORK_PROJECT` (the name) and `CORK_REPO` (the repo's path) set.
+
+- Every task gets its own worktree, the lead's included, so no agent ever writes in the person's own checkout, and a crash leaves a folder the next attempt can read.
+- A project's `path` beats a pool's `cwd`. `cwd` is only for tasks with no project.
+- A registered project whose path is gone, or is no longer a git repo: the wrapper **blocks** the task with the reason ("testproject is not at ~/…/TestProject any more"). Blocked already means "waiting on a person", and unblocking retries it.
+- `cork projects prune` removes worktrees of settled tasks older than a week. Branches stay in the repo; only the folders go.
+
+### 23.6 The lead passes the project on
+
+The lead runs with `CORK_PROJECT` set, and its skill says to create children in `work/$CORK_PROJECT`:
+
+```bash
+cork tasks create "work/$CORK_PROJECT" --file plan.json
+```
+
+- Escalation already keeps the old task's channel (17), so a retry stays in the project.
+- Nothing else in the lead skill changes. Parent labels, keys, `--after` and reviews work as before.
+
+### 23.7 Skill changes
+
+| Skill | Change |
+| --- | --- |
+| `worker` | Drop "make your own worktree". Say instead: you start inside your worktree, on your branch; `$CORK_REPO` is the main repo, for reading only. |
+| `lead` | Create children in `work/$CORK_PROJECT`. |
+| `client` | Before handing over: `cork projects`; if the repo is not there, ask the person, then `cork projects add <path>`. Then post to `features/<project>`. Follow-up commands are the same. |
+
+The client never registers a repo on its own: adding a project is the person saying "agents may work here".
+
+### 23.8 The board view
+
+- A **Project** filter chip next to Pool and Channel, with the names from `cork/projects`. It shows `features/<p>` and `work/<p>/` together.
+- The card's channel chip already shows `work/testproject`, so the project is visible on every card.
+- No other change: it is still one board, one set of columns, every project on it.
+
+### 23.9 Safety
+
+- Agents only ever start inside a worktree of a registered project. Paths come only from `projects.toml`, which only the person edits (by hand or with `cork projects add`). A task can only name a project, never a path, and channel names cannot hold `/..` or `~` (4).
+- What this does not do: sandbox an agent. An agent with a shell can still `cd` anywhere its user can. This decides where agents start, and keeps them out of the person's own checkout; the model's allowed tools (21.3) remain the guard on what they do.
+- Paths never go on the board, so a remote board (13) learns project names, not the folder layout of the machine.
+
+### 23.10 Moving from a per-folder setup
+
+1. `cork init` (now writes to `~/.config/cork`), or move your edited `workers.toml` and `models.toml` there.
+2. `cork projects add <repo>` for each repo.
+3. Delete the old `workers.toml` and `models.toml` from the project folder, so the local one stops winning. `cork workers up` warns while a local one shadows the central one.
+4. Post new features to `features/<project>`. Tasks already in `features` or `work` finish as before.
+
+### 23.11 Pros and cons
+
+**Pros**
+
+- One board, one fleet, one config, started once. Every project's channels in one place, with a filter per project.
+- One rule: the channel says the project. It reuses what exists (channel patterns, pool `select`, the lead-only rule, escalation keeping the channel) instead of adding a second routing system.
+- Declarative: a project is declared once in `projects.toml`, a task declares its project by where it is posted, and the wrapper does the moving. No agent is told to `cd` or make a worktree.
+- Safer than today: agents no longer work in the person's own checkout, and only in repos the person registered.
+- Nothing breaks: tasks without a project, local `workers.toml` files and `cwd =` all work as now.
+
+**Cons**
+
+- One fleet is shared by every project, so a big feature in one repo can keep workers from another. Mitigation: pools can select a project (`work/shop/`), and `max_children` still caps each feature. Fair sharing between projects is not in this version.
+- Worktrees fill disk, one per attempt, until `cork projects prune` runs.
+- The project rides on the channel name, so moving a task to another project means a new task, the same as moving channels today.
+- Every machine that runs workers needs its own `projects.toml` with the same names. Fine for one laptop; a second machine needs the same `cork projects add`.
+- The worker skill and lead skill change, so fleets running an older `cork` and a newer one side by side would disagree about who makes the worktree. Upgrade both together.
+
+**Not chosen:** a `project=` label instead of the channel. It would leave channels as they are, but pools could not select a project, the board would need a second grouping next to channels, and the lead would have to copy the label onto every child. The channel already does all three.
+
+### 23.12 Done when
+
+1. `cork init`, `cork serve --detach` and `cork workers up --detach`, run from any folder, use `~/.config/cork`, and `workers up` names the config it loaded.
+2. `cork projects add` refuses a non-repo path and the reserved names, and `cork tasks create` refuses an unknown project with a suggestion.
+3. With two registered test repos and dummy workers, a task in `work/a` runs in a worktree of repo `a` and one in `work/b` in repo `b`, each on its own `cork/<task>/<attempt>` branch, and neither touches the repos' own checkouts. No test runs a real agent.
+4. A dummy lead on `features/a` creates its children in `work/a`, and an escalated child stays there.
+5. A project whose path has gone blocks its task with the reason.
+6. The board's Project filter shows exactly that project's features and work.
+7. A task with no project, and a fleet with a local `workers.toml`, behave as before.
