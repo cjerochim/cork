@@ -172,11 +172,11 @@ To try a release before it is real, set the version in the release PR to `0.4.0-
 
 Cork has Unix-only code (process groups and signals in `tasks run`, `cork workers` and the client), with fallbacks behind `cfg(not(unix))` that have never been run.
 
-The binaries, set in `dist-workspace.toml`. dist picks the runners:
+The binaries, set in `dist-workspace.toml`. dist picks the runners, except one override in `dist-workspace.toml`:
 
 | Target | Runner |
 |---|---|
-| macOS Apple silicon (`aarch64-apple-darwin`) | `macos-15` |
+| macOS Apple silicon (`aarch64-apple-darwin`) | `macos-15-intel`, cross-compiled (GitHub's Apple silicon runners were too often out of capacity) |
 | macOS Intel (`x86_64-apple-darwin`) | `macos-15-intel` |
 | Linux x86-64 (`x86_64-unknown-linux-gnu`) | `ubuntu-22.04` |
 | Linux ARM64 (`aarch64-unknown-linux-gnu`) | `ubuntu-22.04-arm` |
