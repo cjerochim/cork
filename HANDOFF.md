@@ -2009,6 +2009,7 @@ The analogy: the board is the office noticeboard everyone can read. Each team si
 ```toml
 # ~/.config/cork/teams.toml
 default = "mixed"            # the team a folder gets when it names none
+max_workers = 10             # cap for this machine, across every running team (24.6)
 
 [team.mixed]
 max_workers = 8              # cap for this team, across its pools
@@ -2041,7 +2042,7 @@ count = 3
 - **`select` is inside the project.** `"work/"` in a team running for `shop` means `shop/work/`. A team cannot name another project's channels at all, so it cannot take their cards. The `*/` patterns and the widened lead rule of 23.6 go away; the lead rule is back to its plain form (19.6): only a pool that names `features/` takes features.
 - **`select` defaults to `"work/"`**, so most pools need only a model and a count.
 - The model catalog stays in `~/.config/cork/models.toml` (16.2). Teams name models from it.
-- `cwd` goes: a team's pools always work in the team's folder (24.6).
+- `cwd` goes: a team's pools always work in the team's folder (24.7).
 
 ### 24.4 Where Cork finds a team: the project first, then home
 
@@ -2052,7 +2053,7 @@ Teams can live in more than one file, and you may want one kept with the project
 ```toml
 # ~/code/Shop/cork.toml (optional; most folders won't have one)
 team = "mixed"                          # this folder's team, instead of the default
-name = "shop"                           # only to override the folder's name (24.7)
+name = "shop"                           # only to override the folder's name (24.8)
 include = ["~/teams/frontend.toml"]     # more team files to look in
 
 [team.shop-special.pool.lead]           # a team only this project knows
@@ -2069,6 +2070,7 @@ count = 4
 - **The same rule picks models:** a `cork.toml` or an included file may define `[model.<name>]`, and the project's wins over home. Keywords from all of them are merged, and a keyword defined twice with different text is refused when the team starts.
 - **Which team runs:** the name given to `cork team up`, else `team =` in `cork.toml`, else `default =` in home. Nothing set anywhere: `cork team up` says so and names the teams it can see.
 - **`cork team list`** prints every team it can see from here, with the file each came from, so it is never a mystery which definition won.
+- **The machine cap is only read from home.** `max_workers` at the top of `~/.config/cork/teams.toml` is the machine's (24.6). A top-level `max_workers` in a `cork.toml` or an included file is refused, so a project you clone cannot raise it.
 - **Agents cannot widen this.** A team's files are read from the folder you started it in, when it starts or reloads (24.5). An agent working in a copy of the folder edits the copy, not your `cork.toml`.
 
 ### 24.5 Running a team, and changing its size
@@ -2085,7 +2087,7 @@ cork team down [--now]        # stop this folder's team
 cork team list                # the teams you can use, and which folders run them
 ```
 
-- **Growing and shrinking** work as fleets do today (16.5): new workers start at once; workers taken away finish their current task first, so nothing is lost. `max` and `max_workers` still cap it.
+- **Growing and shrinking** work as fleets do today (16.5): new workers start at once; workers taken away finish their current task first, so nothing is lost. A pool's `max`, its team's `max_workers` and the machine cap (24.6) all bound it.
 - **Editing a team file applies by itself.** A running team watches the files it was built from. Change `count = 2` to `count = 4`, add a pool, or change a model, and the team applies it as `reload` does today (16.5). Declare the size you want; the team gets there. `cork team reload` stays, for when the watch is off (for example on a network drive).
 - **`scale` is a quick override.** It lasts until the team stops or that pool's lines in the file change. `status` shows both: "sonnet: 4 (file says 2, scaled by hand)". To keep a size, write it in the file.
 - **One team per folder.** `cork team up` where that folder's team is already running starts nothing and says so. `cork team up cheap` while `mixed` runs there swaps it: `mixed` drains, `cheap` starts, the same as a reload that changes every pool. The folder's team is the one you last asked for.
@@ -2093,7 +2095,18 @@ cork team list                # the teams you can use, and which folders run the
 - **A team defined in home and running in three folders** is three separate teams. Editing it in `teams.toml` changes all three, which is the point of defining it once. To change one folder only, scale it, or give the project its own team in `cork.toml`.
 - `cork workers ...` keeps working for one release, as another name for `cork team ...`, and says so. `cork workers match` and `keywords` become `cork team match` and `cork team keywords`.
 
-### 24.6 Where an agent works
+### 24.6 One cap for the whole machine
+
+Every team is its own process, but cost is per machine. So `max_workers` at the top of `~/.config/cork/teams.toml` caps the workers of **all running teams together**. Leave it out for no cap. `cork init` writes `max_workers = 8`.
+
+- **How teams share it:** the cap is a set of slots, one small file each, in `~/.config/cork/slots/`. A worker holds a lock on one slot for as long as it runs. The operating system drops the lock when the process ends, even on `kill -9`, so a crashed team never keeps slots. No team has to know about the others, and nothing goes through the board.
+- **When the machine is full**, a team that wants more workers waits for a slot and takes it when one frees. Nothing is refused and nothing is stopped: `cork team scale sonnet +4` on a full machine says "2 started, 2 waiting for a slot (machine cap 10)".
+- **Who gets a freed slot:** a team below its pools' `min` first, then whoever has waited longest. So a team you just started always gets its minimum before others grow.
+- **Lowering the cap** while teams run works like scaling down: busy workers finish their task, then their slots go.
+- `cork team status` outside any project shows the cap, slots in use per team, and who is waiting. Each team's own `status` shows its waiting workers.
+- In server mode (13) the cap is per machine: two machines on one board each have their own.
+
+### 24.7 Where an agent works
 
 The same as 23.7, with one change: the folder is the team's own, not one looked up in a list.
 
@@ -2103,7 +2116,7 @@ The same as 23.7, with one change: the folder is the team's own, not one looked 
 
 Copies, branches, dependencies, the lead and escalation all stay as 23.7 and 23.8 describe. A card in `shop/work` is never run anywhere but in a copy of the folder whose team took it.
 
-### 24.7 Project names, and two folders with the same name
+### 24.8 Project names, and two folders with the same name
 
 **The project root** is the nearest folder, going up from where you are, that has a `cork.toml`; else the top of the git repo you are in; else the folder you are in. So running `cork team up` or posting from `Shop/src/api` still means `shop`.
 
@@ -2111,26 +2124,26 @@ Copies, branches, dependencies, the lead and escalation all stay as 23.7 and 23.
 
 **Two folders, one name** (`~/a/app` and `~/b/app`) is the one risk of having no list: both would be `app`. So:
 
-- A team's roster (24.9) carries a fingerprint of its folder: a hash of the machine id and the path, never the path itself.
+- A team's roster (24.10) carries a fingerprint of its folder: a hash of the machine id and the path, never the path itself.
 - `cork team up` in `~/b/app` while a team for `app` from another folder on this machine is up is refused: "a team for `app` is already running from another folder; set `name = "..."` in this folder's `cork.toml`".
 - Posting from inside `~/b/app` while `~/a/app`'s team is up is refused the same way, so a card can't reach the wrong folder's team.
 - Teams for the same project on different machines (server mode, 13) are allowed. Each works in its own clone, and their pools add up, as two fleets did (16.1).
 
-### 24.8 Posting
+### 24.9 Posting
 
 Nothing new for the common case. From inside a project, `features` and `work` are short for `<project>/features` and `<project>/work`, as in 23.5, and Cork prints the full channel.
 
 From outside any project, name the full channel: `cork tasks create shop/features "..."`. Without a list of projects, Cork checks against what the board knows: a project-shaped channel (`<p>/features…`, `<p>/work…`) whose `<p>` has no cards and has never had a team is refused, with the closest known name. So a typo never makes a project nobody works on. The first card of a new project is posted from inside its folder, or after its team has started once.
 
-A card in a project with no team running waits on the board, like a note on the noticeboard nobody has picked up. The board shows that (24.9). Starting the team picks it up.
+A card in a project with no team running waits on the board, like a note on the noticeboard nobody has picked up. The board shows that (24.10). Starting the team picks it up.
 
-### 24.9 The board
+### 24.10 The board
 
 - **Projects** in the sidebar come from the channels. Each shows its open and "needs you" counts, and its team: "mixed, 7 workers" or "no team running". Clicking one filters every view to `<project>/`, as in 23.9.
-- **Pools** come from team rosters. Each team posts its roster to `cork/fleet` as fleets do (20.1), with `project`, `team` and the folder fingerprint (24.7) added. The pools panel groups pools by project.
+- **Pools** come from team rosters. Each team posts its roster to `cork/fleet` as fleets do (20.1), with `project`, `team` and the folder fingerprint (24.8) added. The pools panel groups pools by project.
 - Worker profiles become `<project>-<pool>-<n>` (for example `shop-sonnet-2`), so `tasks history` shows which project's team, and which model, did each attempt.
 
-### 24.10 Skills and llms.txt
+### 24.11 Skills and llms.txt
 
 | | Change |
 | --- | --- |
@@ -2139,7 +2152,7 @@ A card in a project with no team running waits on the board, like a note on the 
 | `client` | Drop "check `cork projects`, ask the person to run `cork projects add`". Instead: post from the person's project folder (`features` is enough there), or to `<project>/features`. If `cork team status` shows no team for it, tell the person to run `cork team up` in that folder. Never start a team yourself. |
 | `/llms.txt` | A project is a folder; its cards start with its name. A team works one folder; start it there with `cork team up`. |
 
-### 24.11 What goes away, and what stays
+### 24.12 What goes away, and what stays
 
 Goes:
 
@@ -2153,7 +2166,7 @@ Stays: `cork projects`, now read-only (every project the board knows, and the te
 
 Agents run by a team (`CORK_TASK` set) cannot start, scale or stop a team, as they could not add projects (23.4). `cork team ...` refuses under `CORK_TASK`, except `status`.
 
-### 24.12 Moving from 0.3.0
+### 24.13 Moving from 0.3.0
 
 0.3.0 ships with the folder list. This ships as the next minor release (0.4.0, a breaking change for the config). Cards on the board need no change: their channels are already `<project>/...`.
 
@@ -2162,19 +2175,19 @@ Agents run by a team (`CORK_TASK` set) cannot start, scale or stop a team, as th
 3. `projects.toml` is then ignored. `cork projects add` and `remove` say they are gone and what to do instead.
 4. Old top-level `work` and `features` cards (from before 23): finish or cancel them on 0.3.0 before upgrading, or post them again under the project.
 
-### 24.13 Safety
+### 24.14 Safety
 
 - Agents only start inside a copy of a folder you started a team in, by hand. A card names a project, never a folder; channels cannot hold `/..` or `~` (4).
-- A team can only take its own project's cards (24.3), and two folders cannot share a name on one machine (24.7).
+- A team can only take its own project's cards (24.3), and two folders cannot share a name on one machine (24.8).
 - As in 23.11: this decides where agents start; it does not sandbox them. The model's allowed tools (21.3) remain the guard on what they do.
 - Folders never go on the board, only names and a hash.
 
-### 24.14 Open questions for Chris
+### 24.15 Decided with Chris
 
-1. **A cap across all teams.** Each team has its own `max_workers`. Do you also want one cap for the whole machine (for cost), shared by every running team? It needs teams to count each other, so it is left out unless you want it.
-2. **The command name.** This uses `cork team up` (with `cork workers` kept as another name for one release). The alternative is keeping `cork workers up --team mixed`. `cork team` reads better and matches the word you chose.
+1. **One cap for the whole machine**, shared by every running team (24.6). Agreed 2026-11-30.
+2. **The command is `cork team`** (`cork team up`, `scale`, `status`, ...). `cork workers` stays as another name for one release. Agreed 2026-11-30.
 
-### 24.15 Done when
+### 24.16 Done when
 
 1. `cork team up` in a folder with no `cork.toml` runs the `default` team, named after the folder, and its dummy workers only take cards in `<folder>/...`. No test runs a real agent.
 2. Two folders, two teams, one board: a card in `a/work` runs only in a copy of `a`, and one in `b/work` only in a copy of `b`.
@@ -2186,3 +2199,4 @@ Agents run by a team (`CORK_TASK` set) cannot start, scale or stop a team, as th
 8. The board's Projects list shows each project's team, or "no team running", and the pools panel groups by project.
 9. Migration: a 0.3.0 home with `workers.toml` and `projects.toml` gets a working `teams.toml` and one printed `cork team up` line per folder, and no file in a project folder is touched.
 10. `cork team ...` (other than `status`) refuses under `CORK_TASK`.
+11. Machine cap: with `max_workers = 4` and two teams asking for 3 dummy workers each, never more than 4 run at once; the rest show as waiting and start as slots free. `kill -9` of one team frees its slots within 1 s. A team below its `min` gets the next free slot. A `max_workers` at the top of a `cork.toml` is refused.
