@@ -150,7 +150,7 @@ So each release gets a new number, and the release PR always shows the version i
 
 ### 4.4 The first release, `0.3.0`
 
-`Cargo.toml` already says `0.3.0`, and the hand-written notes sit under `## [Unreleased]` in `CHANGELOG.md`. Once `RELEASE_TOKEN` is set, the next push to `main` (for example, the README PR) makes release-plz open `chore: release v0.3.0`. That PR only adds the `## [0.3.0] - <date>` heading above the hand-written notes: the changelog template lists generated lines only when there is an earlier version. Merging it creates `v0.3.0`.
+`Cargo.toml` already says `0.3.0`, and the hand-written notes sit under `## [Unreleased]` in `CHANGELOG.md`. Once `RELEASE_TOKEN` is set, the next push to `main` makes release-plz open `chore: release v0.3.0`. That PR only adds the `## [0.3.0] - <date>` heading above the hand-written notes: the changelog template lists generated lines only when there is an earlier version. Merging it creates `v0.3.0`.
 
 ### 4.5 Config files
 
@@ -187,6 +187,10 @@ Windows is left out until someone runs the test suite on it. `rusqlite` is built
 
 ## 6. Packages, in order
 
+**Names.** The product is Cork, and the command is always `cork`. The package is `cork-cli` everywhere a registry or a download is involved, because `cork` is taken on both crates.io (a hex calculator) and npm (an old request helper), checked again on 2026-11-30. So the archives are `cork-cli-<target>.tar.xz`, the installer is `cork-cli-installer.sh`, the crate and the npm package are `cork-cli`, and every one of them installs a binary called `cork`. Release notes and installer messages say "Cork" (`display-name` in `dist-workspace.toml`).
+
+**Nobody builds Cork on their own machine** unless they choose to. CI builds the binaries, and every install path below downloads one. `cargo install` is the last option, for Rust users.
+
 Each step is a few lines of config and one secret. Each waits for Chris to say go.
 
 ### 6.1 GitHub Releases (first)
@@ -197,14 +201,14 @@ Comes with section 4. People install with the shell installer dist generates:
 curl -LsSf https://github.com/cjerochim/cork/releases/latest/download/cork-cli-installer.sh | sh
 ```
 
-or by downloading the archive for their platform.
+or by downloading the archive for their platform. The installer puts `cork` in `~/.local/bin` (not `~/.cargo/bin`, so it suits people without Rust) and adds it to `PATH` if needed.
 
 ### 6.2 crates.io (second)
 
 - The CLI crate is `cork-cli` (the name `cork` is taken, HANDOFF 12). It installs a binary called `cork`: `cargo install cork-cli`.
 - `cargo publish` needs every dependency on crates.io too, so these crates must be published, in this order: `cork-core`, `cork-api`, `cork-store`, `cork-store-sqlite`, `cork-server`, `cork-client`, `cork-stats`, `cork-fleet`, `cork-cli`. release-plz works out the order itself.
 - `cork-stress` stays unpublished (`publish = false` is already set).
-- All nine names are free on crates.io as of 2026-11-27. crates.io has no way to reserve a name without publishing, so they could be taken before the first publish.
+- All nine names are still free on crates.io as of 2026-11-30. crates.io has no way to reserve a name without publishing, so they could be taken before the first publish.
 - Publishing is permanent. A version can be yanked but never deleted or reused, which is the main reason this step waits.
 - Secret: a crates.io API token as `CARGO_REGISTRY_TOKEN`. Later, crates.io trusted publishing can replace the token.
 
@@ -212,7 +216,7 @@ or by downloading the archive for their platform.
 
 The npm package does not contain Rust. It is a small installer that downloads the right prebuilt `cork` binary from the GitHub release, so `npm install -g cork-cli` and `npx cork-cli` work for people who live in Node. dist generates and publishes it from the same tag (`installers = ["npm"]`), so the npm version always equals the release version.
 
-- The name `cork` is taken on npm. `cork-cli` is free as of 2026-11-27. A scope such as `@cjerochim/cork` is also possible.
+- The name `cork` is taken on npm. `cork-cli` is still free as of 2026-11-30. A scope such as `@cjerochim/cork` is also possible.
 - Secret: an npm automation token as `NPM_TOKEN`.
 
 ### 6.4 Homebrew (optional)
@@ -240,7 +244,7 @@ Built on 2026-11-30, in one PR:
 - `dist-workspace.toml`, a `[profile.dist]` in `Cargo.toml`, and the `release.yml` that `dist init` generated. `cork-stress` is marked `dist = false`.
 - A commit prefix check for section 3 (`commits.yml`).
 
-No Rust code changed. The README's "Install" section comes once the first release exists. crates.io and npm are turned on later, each by a small config change and a secret:
+No Rust code changed. The README's "Install" section puts the install script first, then the archives, then building from source. crates.io and npm are turned on later, each by a small config change and a secret:
 
 - **crates.io:** in `release-plz.toml`, set `git_only = false` and `publish = true`, and pass `CARGO_REGISTRY_TOKEN` in `release-plz.yml` (the line is there, commented out).
 - **npm:** add `"npm"` to `installers` in `dist-workspace.toml` (the package name defaults to the crate name, `cork-cli`), add `publish-jobs = ["npm"]`, run `dist generate`, and add the `NPM_TOKEN` secret.
