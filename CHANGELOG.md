@@ -50,3 +50,9 @@ The first release, `0.3.0`. It covers everything built so far, grouped by the mi
 - `cork -v` prints the version, commit and build date (#25).
 - Worker, lead and client skills built into `cork`: `cork skill <name>`, `cork skill install <name>`, a pool's `skill =` setting with `$CORK_SKILL`, and `/skills/<name>` and `/llms.txt` on the board (#29).
 
+**Projects**
+
+- One Cork for every project: a project is a folder you add, and the first part of a channel (`<project>/...`). One fleet lives in `~/.config/cork`, and each task runs in its own copy of its project's folder (#35).
+- A Projects list in the board's sidebar filters every view (#35).
+- The worker, lead and client skills work by project, and the lead takes every project's `features` channel. A pool that could match `<project>/features` must name it or exclude it (#35).
+
