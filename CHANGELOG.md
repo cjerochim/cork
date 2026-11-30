@@ -5,6 +5,8 @@ All notable changes to Cork are listed here. The format follows [Keep a Changelo
 New sections are written by release-plz from commit prefixes (`feat:`, `fix:` and so on) and can be edited in the release pull request before it merges. See [docs/releasing.md](docs/releasing.md).
 
 ## [Unreleased]
+## [0.3.0](https://github.com/cjerochim/cork/releases/tag/v0.3.0) - 2026-11-30
+
 
 The first release, `0.3.0`. It covers everything built so far, grouped by the milestone it came from. These notes were written by hand from the merged pull requests, because the early commits do not all carry prefixes.
 
