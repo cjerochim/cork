@@ -44,6 +44,8 @@ pub struct RunOpts {
     /// The built-in skill to hand over as `$CORK_SKILL` (22). `None`: `lead`
     /// for a task in `features/`, else `worker`.
     pub skill: Option<String>,
+    /// Cork's home, where the projects and their copies are (23).
+    pub home: std::path::PathBuf,
 }
 
 /// The exit codes of 8.6.
@@ -237,6 +239,25 @@ async fn run_one(
         }
     };
 
+    // A project's task runs in its own copy of the project folder (23.7).
+    // No folder to work in is a question for a person, so the task blocks.
+    let place = match crate::projects::project_for(&o.home, &task.channel) {
+        Ok(None) => None,
+        Ok(Some((project, folder))) => {
+            let (home, id) = (o.home.clone(), task.id.clone());
+            match tokio::task::spawn_blocking(move || {
+                crate::projects::prepare(&home, &project, &folder, &id, attempt)
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()))
+            {
+                Ok(p) => Some(p),
+                Err(why) => return block_unready(conn, client, &held, why).await,
+            }
+        }
+        Err(why) => return block_unready(conn, client, &held, why).await,
+    };
+
     let mut cmd = Command::new(&o.command[0]);
     cmd.args(&o.command[1..])
         .env("CORK_TASK", &task.id)
@@ -253,6 +274,11 @@ async fn run_one(
         .process_group(0);
     if let Some(p) = &client.profile() {
         cmd.env("CORK_PROFILE", p);
+    }
+    if let Some(p) = &place {
+        cmd.current_dir(&p.cwd)
+            .env("CORK_PROJECT", &p.project)
+            .env("CORK_FOLDER", &p.folder);
     }
     if let Some(p) = &previous {
         cmd.env("CORK_PREVIOUS", p);
@@ -519,6 +545,18 @@ impl Report {
         }
         eprintln!("cork: could not post usage for {}", self.task);
     }
+}
+
+/// The task cannot start here (no folder for its project): block it with
+/// the reason, so a person sees it under "Needs you".
+async fn block_unready(conn: &Connect, client: &mut Client, held: &Held, why: String) -> i32 {
+    eprintln!("cork: {} blocked: {why}", held.task_id);
+    let req = SettleReq {
+        claim_id: held.claim_id.clone(),
+        question: Some(why),
+        ..Default::default()
+    };
+    finish(conn, client, held, "block", req, exit::BLOCKED).await
 }
 
 async fn finish_fail(

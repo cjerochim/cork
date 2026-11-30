@@ -2,7 +2,7 @@
 // the stream, and redraw from state. The page only reads.
 
 import { empty, apply, short } from './state.js';
-import { columns, list, LIST_FIELDS, timeline, SPANS, closed, pools, channels, card, colour, sentence, startOfDay, reverse } from './columns.js';
+import { columns, list, LIST_FIELDS, timeline, SPANS, closed, pools, projects, channels, card, colour, sentence, startOfDay, reverse } from './columns.js';
 import { render, gate, bind, highlight, tick } from './render.js';
 
 const API = '/v1';
@@ -18,6 +18,7 @@ let ui = {
   panel: null, // { kind: 'task', id } | { kind: 'closed', state } | { kind: 'events' | 'workers' | 'cost' }
   pool: null,
   channel: null,
+  project: null, // a project's name: every view shows only its tasks (23)
   hideDone: remembered('cork.hideDone') === '1',
   view: remembered('cork.view') || 'board', // 'board' | 'list' | 'timeline'
   span: remembered('cork.span'), // a SPANS key; null is the default
@@ -114,7 +115,7 @@ function signedOut(title) {
 // The view model: everything render() draws, derived from state and ui.
 function model() {
   const t = now();
-  const view = { now: t, dayStart: startOfDay(t), pool: ui.pool, channel: ui.channel, hideDone: ui.hideDone, sort: ui.sort, span: ui.span };
+  const view = { now: t, dayStart: startOfDay(t), pool: ui.pool, channel: ui.channel, project: ui.project, hideDone: ui.hideDone, sort: ui.sort, span: ui.span };
   const rev = reverse(s);
   const busy = new Set();
   for (const x of s.tasks.values()) if (x.state === 'claimed' && x.claim) busy.add(x.claim.profile);
@@ -129,7 +130,8 @@ function model() {
     spans: SPANS,
     closed: closed(s, view),
     pools: pools(s),
-    channels: channels(s),
+    projects: projects(s),
+    channels: channels(s, ui.project),
     workers: s.workers,
     busy,
     // A task's root message arrives just before its TaskCreated: show one line, not two.
@@ -165,6 +167,12 @@ function dispatch(a) {
     case 'pool': ui = { ...ui, pool: ui.pool === a.pool ? null : a.pool }; break;
     case 'filter-pool': ui = { ...ui, pool: a.value }; break;
     case 'filter-channel': ui = { ...ui, channel: a.value }; break;
+    // Choosing a project clears a channel from another project.
+    case 'project': {
+      const p = ui.project === a.project ? null : a.project;
+      ui = { ...ui, project: p, channel: p && ui.channel && !ui.channel.startsWith(p + '/') ? null : ui.channel };
+      break;
+    }
     case 'hide-done': ui = { ...ui, hideDone: !ui.hideDone }; remember('cork.hideDone', ui.hideDone ? '1' : null); break;
     case 'view': ui = { ...ui, view: a.page }; remember('cork.view', a.page === 'board' ? null : a.page); break;
     case 'span': ui = { ...ui, span: a.page }; remember('cork.span', a.page); break;

@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fold, empty, apply, head, short } from '../state.js';
-import { columns, closed, pools, card, sentence, colour, list, timeline } from '../columns.js';
+import { columns, closed, pools, projects, channels, card, sentence, colour, list, timeline } from '../columns.js';
 
 const here = new URL('.', import.meta.url);
 const log = (name) =>
@@ -244,4 +244,41 @@ test('a stopped fleet shows its pools as offline; the latest roster wins', () =>
   assert.equal(pools(back)[0].state, 'up');
   const paused = fold([rosterEvent(1, true, [{ ...pool[0], paused: true }])]);
   assert.equal(pools(paused)[0].state, 'paused');
+});
+
+// Projects (HANDOFF 23): the list from cork/projects, plus any channel
+// shaped like a project's. Choosing one filters every view.
+test('projects: from the roster and from channels, and they filter every view', () => {
+  pos = 0;
+  const inChannel = (id, channel, extra = {}) => [
+    { ...root(id, `Task ${id}`), data: { ...root(id, `Task ${id}`).data, channel } },
+    { ...ev('TaskCreated', id, { channel, ...extra }), channel },
+  ];
+  const s = fold([
+    { position: ++pos, stream: 'thread:P1', type: 'MessagePosted', at: 1, actor: 'chris',
+      data: { id: 'P1', thread_id: 'P1', channel: 'cork/projects', text: 'projects: shop, idle',
+        labels: { 'projects.roster': 'list' }, data: { projects: ['shop', 'idle'] } } },
+    ...inChannel('A', 'shop/work'),
+    ...inChannel('B', 'shop/notes'),
+    ...inChannel('C', 'blog/features'),
+    ...inChannel('D', 'work'),
+    ...inChannel('E', 'misc'),
+    { ...ev('TaskClaimed', 'C', { claim_id: 'k', holder: { person: 'chris', profile: 'w1' }, expires_at: 10_000, attempt: 1 }), channel: 'blog/features' },
+    { ...ev('TaskBlocked', 'C', { question: 'Which?' }), channel: 'blog/features' },
+  ]);
+  assert.deepEqual(projects(s), [
+    { name: 'blog', open: 1, blocked: 1 },
+    { name: 'idle', open: 0, blocked: 0 },
+    { name: 'shop', open: 2, blocked: 0 },
+  ]);
+  const ids = (view) => columns(s, { now: 5000, dayStart: 0, ...view }).flatMap((c) => c.cards.map((x) => x.id)).sort();
+  assert.deepEqual(ids({}), ['A', 'B', 'C', 'D', 'E']);
+  assert.deepEqual(ids({ project: 'shop' }), ['A', 'B']);
+  assert.deepEqual(ids({ project: 'blog' }), ['C']);
+  assert.deepEqual(list(s, { project: 'shop' }).flatMap((g) => g.rows.map((r) => r.id)).sort(), ['A', 'B']);
+  assert.deepEqual(channels(s, 'shop'), ['shop/notes', 'shop/work']);
+  assert.equal(sentence(s, s.recent.find((e) => e.data?.channel === 'cork/projects') || {
+    type: 'MessagePosted', actor: 'chris', stream: 'thread:P1',
+    data: { channel: 'cork/projects', labels: { 'projects.roster': 'list' }, data: { projects: ['shop', 'idle'] } },
+  }).text, 'set the projects: shop, idle');
 });

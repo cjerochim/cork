@@ -913,7 +913,7 @@ fn the_supervisor_serves_metrics_with_the_usage_its_workers_report() {
 fn pattern_pools_route_report_overlaps_and_explain() {
     let e = Env::new();
     let pools = "[pool.tests]\nmodel = \"haiku\"\nselect = \"work/*/tests\"\n\
-                 [pool.general]\nmodel = \"sonnet\"\nselect = [\"**\", \"!features/\"]\n\
+                 [pool.general]\nmodel = \"sonnet\"\nselect = [\"**\", \"!features/\", \"!*/features/\"]\n\
                  [pool.lead]\nmodel = \"opus\"\nselect = \"features/\"\n";
     let f = Fleet::up(&e, "pat", pools);
     let t = create(&e, "work/api/tests", "test it", &[]);

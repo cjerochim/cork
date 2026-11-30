@@ -48,7 +48,11 @@ keywords = ["general", "code", "docs"]
 "#;
 
 const WORKERS: &str = r#"# Which pools of workers run on this machine (HANDOFF 16.4).
-# Written by `cork init`. Start them with `cork workers up` in this folder.
+# Written by `cork init`. Start them with `cork workers up`, from any folder.
+#
+# One fleet serves every project (HANDOFF 23). A project is a folder you add
+# with `cork projects add`; its channels start with its name: shop/features,
+# shop/work. `*/work/` below means every project's work.
 
 [fleet]
 name = "{FLEET}"           # used in worker names, such as {FLEET}-dummy-1
@@ -58,14 +62,14 @@ models = "models.toml"     # the model catalog, next to this file
 # To go real: comment this pool out and uncomment the haiku pool below.
 [pool.dummy]
 model = "dummy"
-select = "work/"           # take tasks from work/ and every channel under it
+select = "*/work/"         # every project's work, and every channel under it
 count = 2                  # how many workers
 
-# Real agents. Each worker runs in the folder where you ran `cork workers up`,
-# so start the fleet inside the git repo you want the agents to work on.
+# Real agents. Each task runs in its own copy of its project's folder, on its
+# own branch, so agents never write in your folder or over each other.
 # [pool.haiku]
 # model = "haiku"
-# select = "work/"
+# select = "*/work/"
 # skill = "worker"
 # count = 1
 # lease = "15m"            # how long a claim lasts between renewals
@@ -73,19 +77,20 @@ count = 2                  # how many workers
 
 # [pool.sonnet]
 # model = "sonnet"
-# select = "work/"
+# select = "*/work/"
 # skill = "worker"         # what its agents get as $CORK_SKILL; worker is the default
 # count = 1
 # lease = "15m"
 # max_runtime = "1h"
 
-# The lead: takes features from features/, splits them into tasks in work/,
-# and reviews what the workers did. Only this pool may take features/.
-# Hand it a feature: cork tasks create features "$(cat prd.md)" --label kind=feature
+# The lead: takes each project's features, splits them into tasks in that
+# project's work, and reviews what the workers did. Only this pool may take
+# features. Hand it one from inside the project's folder:
+#   cork tasks create features "$(cat prd.md)" --label kind=feature
 # [pool.lead]
 # model = "sonnet"
-# select = "features/"
-# skill = "lead"           # the default for a pool on features/
+# select = "*/features/"
+# skill = "lead"           # the default for a pool on features
 # count = 1
 # lease = "30m"
 "#;
@@ -153,7 +158,9 @@ pub fn init(dir: &Path, global: bool, force: bool) -> Result<i32, ClientError> {
     println!();
     println!("next:");
     println!("  cork serve --detach                  # start the board");
-    println!("  cork workers up                      # start the dummy workers");
+    println!("  cork workers up --detach             # start the dummy workers");
+    println!("  cd <a project folder>");
+    println!("  cork projects add                    # let agents work there");
     println!("  cork tasks create work \"Say hello\"   # give them something to do");
     println!("  cork inspect                         # watch it on the board");
     Ok(0)

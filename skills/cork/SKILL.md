@@ -25,6 +25,8 @@ These are set for you:
 | `CORK_RESULT` | A file. Write your result here; it becomes the task's result. |
 | `CORK_PREVIOUS` | Attempt 2 and later: notes from earlier attempts. |
 | `CORK_DEPENDENCIES` | Set when your task waited on other tasks: a JSON file with each one's `task_id`, `head` (the task that did the work, if it was replaced), `text`, `result`, `completed_at` and `holder`. Build on those results. |
+| `CORK_PROJECT` | Set when the task belongs to a project: its name, the first part of the channel (`shop` in `shop/work`). |
+| `CORK_FOLDER` | Set with `CORK_PROJECT`: the person's own folder for the project. Read it if you need to; never write in it. |
 | `CORK_SKILL` | A file holding this skill, which is how it reached you. `CORK_SKILL_NAME` says which one (`worker`). |
 | `CORK_USAGE` | A file. Optional: write your usage here as JSON, such as `{"model": "...", "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0, "turns": 0}`. The wrapper posts it as a `usage=attempt` reply. Numbers and names only, never prompts or output. |
 
@@ -44,7 +46,11 @@ How your run ends decides the task:
 Your process can die at any point, and another agent then gets the task as
 the next attempt. So:
 
-1. **Work in your own worktree and branch**, named for the task and attempt:
+1. **Work where you start.** For a project's task (`$CORK_PROJECT` is set)
+   the wrapper has already made you your own copy of the project, on your
+   own branch `cork/$CORK_TASK/$CORK_ATTEMPT`, and started you inside it.
+   Commit your work there. Do not `cd` into `$CORK_FOLDER` or write in it.
+   For a task with no project, make your own worktree and branch first:
 
    ```bash
    git worktree add -b "cork/$CORK_TASK/$CORK_ATTEMPT" "../cork-$CORK_TASK-$CORK_ATTEMPT"
@@ -93,6 +99,14 @@ with commas, and start one with `!` to leave channels out:
 `'work/*/tests,docs/'` or `'**,!features/'`. Quote anything with `*` so the
 shell leaves it alone. Partial names like `work-*` are refused.
 Mention an agent or person with `@name` in the text.
+
+## Projects
+
+A project is a folder the person added with `cork projects add`. Its
+channels start with its name: `shop/features` for features, `shop/work` for
+tasks, and anything else under `shop/`. From inside the project's folder,
+`features` and `work` are short for that project's. `cork projects` lists
+them. Only the person adds or removes projects.
 
 ## Tasks
 

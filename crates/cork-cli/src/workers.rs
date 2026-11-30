@@ -315,6 +315,23 @@ pub async fn up(home: &Path, config: Option<&Path>, detach: bool) -> Result<i32,
     let path =
         std::fs::canonicalize(&path).map_err(|e| usage(format!("{}: {e}", path.display())))?;
     let fleet = Fleet::load(&path).map_err(usage)?;
+    // Say which file it is, so a stray local one is obvious (23.3).
+    if !detach {
+        eprintln!("cork workers: fleet {} from {}", fleet.name, path.display());
+    }
+    let central = home.join("workers.toml");
+    if config.is_none()
+        && std::env::var_os("CORK_WORKERS").is_none_or(|v| v.is_empty())
+        && central.is_file()
+        && std::fs::canonicalize(&central).ok().as_deref() != Some(path.as_path())
+    {
+        eprintln!(
+            "cork workers: warning: {} in this folder is used instead of {}; \
+             delete it to use the one fleet for every project",
+            path.display(),
+            central.display()
+        );
+    }
     for w in fleet.old_skill_files() {
         eprintln!("cork workers: warning: {w}");
     }

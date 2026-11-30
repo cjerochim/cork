@@ -87,7 +87,7 @@ models = "models.toml"
 
 [pool.work]
 model = "dummy"
-select = ["**", "!features/"]
+select = ["**", "!features/", "!*/features/"]
 
 [pool.lead]
 model = "dummy"
@@ -95,7 +95,7 @@ select = "features/"
 
 [pool.client]
 model = "dummy"
-select = "outside/"
+select = ["outside/", "!outside/features/"]
 skill = "client"
 "#,
     )

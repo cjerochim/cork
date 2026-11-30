@@ -206,6 +206,17 @@ function pools(m) {
     .join('');
 }
 
+function projects(m) {
+  if (!m.projects.length) return '<div class="row muted">No projects yet. Run <code>cork projects add</code> in a folder</div>';
+  return m.projects
+    .map((p) => {
+      const on = m.ui.project === p.name ? ' on' : '';
+      const end = p.blocked ? `<span class="need">${p.blocked} need you</span>` : p.open ? `${p.open} open` : '';
+      return `<button class="row${on}" data-act="project" data-project="${h(p.name)}" aria-pressed="${!!on}"><span class="sw ${m.colour(p.name)}"></span>${h(p.name)}<span class="end">${end}</span></button>`;
+    })
+    .join('');
+}
+
 function closed(m) {
   return m.closed
     .map((c) => `<button class="row" data-act="closed" data-state="${c.key}">${icon(c.state)}${c.title}<span class="end">${c.count}</span></button>`)
@@ -332,6 +343,7 @@ export function render(m) {
   live.className = 'live ' + (m.live ? 'on' : 'off');
   $('live-text').textContent = m.live ? 'live' : m.liveText;
   set('nav', nav(m));
+  set('projects', projects(m));
   set('pools', pools(m));
   set('closed', closed(m));
   set('spend', spend(m));
@@ -445,8 +457,8 @@ export function bind(dispatch) {
     const el = ev.target.closest('[data-act]');
     if (!el || el.tagName === 'SELECT') return;
     if (el.dataset.act === 'copy') { copy(el); return; } // only the clipboard changes
-    const { act, id, page, pool, state } = el.dataset;
-    dispatch({ type: act, id, page, pool, state });
+    const { act, id, page, pool, state, project } = el.dataset;
+    dispatch({ type: act, id, page, pool, state, project });
   });
   document.addEventListener('change', (ev) => {
     const el = ev.target.closest('select[data-act]');
