@@ -20,3 +20,9 @@ hosting = "github"
 display-name = "Cork"
 # Whether to install an updater program
 install-updater = false
+
+# GitHub's Apple silicon runners are often out of capacity, which held up the
+# v0.3.0 release. Build that target on the Intel macOS runner instead: Apple's
+# toolchain cross-compiles to arm64, C code (bundled SQLite) included.
+[dist.github-custom-runners]
+aarch64-apple-darwin = "macos-15-intel"
