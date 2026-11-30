@@ -293,10 +293,12 @@ dependencies = [
  "cork-store-sqlite",
  "hex",
  "libc",
+ "serde",
  "serde_json",
  "sha2",
  "tempfile",
  "tokio",
+ "toml",
  "tracing",
 ]
 

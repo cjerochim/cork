@@ -1,6 +1,7 @@
 //! Getting started on one machine (HANDOFF 21.6): `cork init`, the daemon
 //! in the background, `localhost` links, a fleet found in the current
-//! folder, and `usage` under a fleet. Only dummy `sh` commands run.
+//! folder, and `usage` under a fleet, with one fleet in the home for every
+//! project (23). Only dummy `sh` commands run.
 
 mod common;
 
@@ -52,41 +53,59 @@ fn close(v: &Value, want: f64) -> bool {
 fn init_then_workers_up_runs_the_dummy_pool_with_no_flags() {
     let e = Env::new();
     let proj = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
     let dir = proj.path();
 
-    let o = run_in(&e, dir, &["init"]);
+    // `cork init` writes the one fleet into the home, from any folder (23.3).
+    let o = run_in(&e, elsewhere.path(), &["init"]);
     assert_eq!(o.status.code(), Some(0), "{o:?}");
     for f in ["workers.toml", "models.toml"] {
-        assert!(dir.join(f).is_file(), "{f} missing");
+        assert!(e.home().join(f).is_file(), "{f} missing");
+        assert!(!elsewhere.path().join(f).exists());
     }
     // No skill copies: pools name their skill and get it as $CORK_SKILL (22).
-    assert!(!dir.join("cork-skill.md").exists());
-    let models = std::fs::read_to_string(dir.join("models.toml")).unwrap();
+    assert!(!e.home().join("cork-skill.md").exists());
+    let models = std::fs::read_to_string(e.home().join("models.toml")).unwrap();
     assert!(models.contains(r#"$(cat "$CORK_SKILL")"#));
 
     // It refuses to overwrite, names what is in the way, and writes nothing.
-    std::fs::write(dir.join("workers.toml"), "mine").unwrap();
-    let o = run_in(&e, dir, &["init"]);
+    std::fs::write(e.home().join("workers.toml"), "mine").unwrap();
+    let o = run_in(&e, elsewhere.path(), &["init"]);
     assert_eq!(o.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&o.stderr).contains("--force"));
     assert_eq!(
-        std::fs::read_to_string(dir.join("workers.toml")).unwrap(),
+        std::fs::read_to_string(e.home().join("workers.toml")).unwrap(),
         "mine"
     );
-    let o = run_in(&e, dir, &["init", "--force"]);
+    let o = run_in(&e, elsewhere.path(), &["init", "--force"]);
     assert_eq!(o.status.code(), Some(0), "{o:?}");
     assert_ne!(
-        std::fs::read_to_string(dir.join("workers.toml")).unwrap(),
+        std::fs::read_to_string(e.home().join("workers.toml")).unwrap(),
         "mine"
     );
 
-    let fleet = up_in(&e, dir);
+    // Add the project, start the fleet from somewhere else, and post from
+    // inside the project's folder.
+    let o = run_in(&e, dir, &["projects", "add", "--name", "hello"]);
+    assert_eq!(o.status.code(), Some(0), "{o:?}");
+    let fleet = up_in(&e, elsewhere.path());
     let ids: Vec<String> = (1..=3)
         .map(|i| {
-            e.json(&["tasks", "create", "work", &format!("Say hello {i}")])["task"]["id"]
-                .as_str()
-                .unwrap()
-                .to_string()
+            let o = run_in(
+                &e,
+                dir,
+                &[
+                    "--json",
+                    "tasks",
+                    "create",
+                    "work",
+                    &format!("Say hello {i}"),
+                ],
+            );
+            assert_eq!(o.status.code(), Some(0), "{o:?}");
+            let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+            assert_eq!(v["task"]["channel"], "hello/work");
+            v["task"]["id"].as_str().unwrap().to_string()
         })
         .collect();
     for id in &ids {
@@ -100,13 +119,18 @@ fn init_then_workers_up_runs_the_dummy_pool_with_no_flags() {
 }
 
 #[test]
-fn init_global_writes_into_the_home() {
+fn init_here_writes_into_this_folder() {
     let e = Env::new();
+    let here = tempfile::tempdir().unwrap();
+    let o = run_in(&e, here.path(), &["init", "--here"]);
+    assert_eq!(o.status.code(), Some(0), "{o:?}");
+    assert!(here.path().join("workers.toml").is_file());
+    assert!(!e.home().join("workers.toml").exists());
+    // The old flag still works, and means the home.
     let elsewhere = tempfile::tempdir().unwrap();
     let o = run_in(&e, elsewhere.path(), &["init", "--global"]);
     assert_eq!(o.status.code(), Some(0), "{o:?}");
     assert!(e.home().join("workers.toml").is_file());
-    assert!(!elsewhere.path().join("workers.toml").exists());
     // Found from any folder, through the home.
     let o = run_in(&e, elsewhere.path(), &["workers", "keywords"]);
     assert_eq!(o.status.code(), Some(0), "{o:?}");
