@@ -8,8 +8,11 @@ pub mod catalog;
 pub mod config;
 pub mod escalation;
 pub mod routing;
+pub mod slots;
 pub mod supervisor;
+pub mod team;
 
 pub use catalog::{Catalog, Model, Needs, Price, UnknownKeyword};
 pub use config::{Fleet, Pool};
 pub use routing::{Overlap, TaskFacts, Verdict};
+pub use team::Teams;

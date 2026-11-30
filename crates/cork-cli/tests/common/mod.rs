@@ -11,13 +11,21 @@ pub const BIN: &str = env!("CARGO_BIN_EXE_cork");
 
 pub struct Env {
     pub dir: tempfile::TempDir,
+    /// More variables for every command, set with `set_env`.
+    vars: std::cell::RefCell<Vec<(String, String)>>,
 }
 
 impl Env {
     pub fn new() -> Self {
         Self {
             dir: tempfile::tempdir().unwrap(),
+            vars: Default::default(),
         }
+    }
+
+    /// Set a variable for every command this env runs from now on.
+    pub fn set_env(&self, k: &str, v: &str) {
+        self.vars.borrow_mut().push((k.into(), v.into()));
     }
 
     pub fn home(&self) -> &Path {
@@ -42,6 +50,9 @@ impl Env {
             .env_remove("CORK_MODELS")
             .env_remove("CORK_WORKERS")
             .stdin(Stdio::null());
+        for (k, v) in self.vars.borrow().iter() {
+            c.env(k, v);
+        }
         c
     }
 

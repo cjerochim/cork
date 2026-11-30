@@ -20,17 +20,18 @@ cork serve status      # is the board running? `cork serve --detach` starts it
 
 ## 1. Hand over a feature
 
-Work happens in **projects**: folders the person has added to Cork. Each
-project's channels start with its name, such as `shop/features`. Check the
-folder the person means is one:
+Work happens in **projects**: a project is a folder, named after it. Each
+project's channels start with its name, such as `shop/features`. Work only
+gets done in a folder where the person has started a **team** (a named mix
+of models). Check that one is running for the folder they mean:
 
 ```bash
-cork projects            # name and folder of each project
+cork projects            # each project, and the team running for it
 ```
 
-If it is not there, ask the person to run `cork projects add` in that folder.
-Never add one yourself: adding a project is the person saying "agents may
-work here".
+If it says "no team running", ask the person to run `cork team up` in that
+folder. Never start a team yourself: starting one is the person saying
+"agents may work here".
 
 The brief is the whole task text, so make it complete: goal, scope, what done
 looks like, and anything the lead must not do (merge, deploy). Then post it to

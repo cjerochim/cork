@@ -169,12 +169,10 @@ Everything is updated after a commit with atomics or a short lock, and a scrape 
 
 ### The fleet supervisor
 
-`cork workers metrics` prints the supervisor's metrics over its control socket. To let Prometheus scrape it, set a loopback port in `workers.toml`:
+`cork team metrics` prints the supervisor's metrics over its control socket. To let Prometheus scrape it, set a loopback port on the team (`metrics_port` under `[team.<name>]`):
 
 ```toml
-[fleet]
-name = "laptop"
-models = "models.toml"
+[team.mixed]
 metrics_port = 9464   # serves http://127.0.0.1:9464/metrics
 ```
 

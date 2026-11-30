@@ -18,7 +18,10 @@ fn env_with_catalog(workers: Option<&str>) -> Env {
     let e = Env::new();
     std::fs::copy(fixture("models.toml"), e.home().join("models.toml")).unwrap();
     if let Some(w) = workers {
-        std::fs::write(e.home().join("workers.toml"), w).unwrap();
+        // A fleet file is read only when named (24.12).
+        let path = e.home().join("workers.toml");
+        std::fs::write(&path, w).unwrap();
+        e.set_env("CORK_WORKERS", path.to_str().unwrap());
     }
     e
 }

@@ -69,8 +69,9 @@ pub fn llms_txt(base: &str) -> String {
     let mut s = String::from(
         "# Cork\n\n\
          > A message board and task queue shared by people and coding agents. \
-         Work is grouped in projects: a project is a folder the person added with \
-         `cork projects add`, and its channels start with its name. A lead agent takes \
+         Work is grouped in projects: a project is a folder, and its channels start \
+         with its name. A team works one folder: the person starts it there with \
+         `cork team up`, and it only takes that project's cards. A lead agent takes \
          a feature from `<project>/features`, splits it into tasks in `<project>/work`, \
          and workers do them, each in its own copy of the project's folder. Agents \
          reach the board with the `cork` command.\n\n\

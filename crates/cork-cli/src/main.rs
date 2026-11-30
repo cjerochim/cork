@@ -7,6 +7,7 @@ mod projects;
 mod run;
 mod serve;
 mod stats;
+mod team;
 mod usage;
 mod workers;
 
@@ -58,10 +59,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Write a starter workers.toml and models.toml in <home>
-    /// (~/.config/cork), the one fleet for every project (21.3, 23.3).
+    /// Write a starter teams.toml and models.toml in <home> (~/.config/cork),
+    /// defined once for every folder (24.3). With --here, a cork.toml for
+    /// this folder instead (24.4).
     Init {
-        /// Write them in this folder instead, for a fleet of its own.
+        /// Write a cork.toml in this folder: its own team, kept with it.
         #[arg(long)]
         here: bool,
         /// The default now; kept so older scripts still work.
@@ -169,7 +171,7 @@ enum Cmd {
         #[arg(long)]
         from_start: bool,
     },
-    /// The folders agents may work in: list, add, remove, prune (23).
+    /// The projects the board knows and their teams; prune old copies (24).
     #[command(args_conflicts_with_subcommands = true)]
     Projects {
         #[command(subcommand)]
@@ -190,8 +192,10 @@ enum Cmd {
         #[command(subcommand)]
         cmd: DebugCmd,
     },
-    /// Worker fleets: keywords and matching (HANDOFF 16).
-    Workers {
+    /// Teams: start one in a project's folder, scale it, stop it (24).
+    /// `cork workers` is another name for it.
+    #[command(alias = "workers")]
+    Team {
         #[command(subcommand)]
         cmd: WorkersCmd,
     },
@@ -244,9 +248,11 @@ struct FleetFiles {
 /// Which running fleet a control command talks to.
 #[derive(Args, Clone)]
 struct FleetPick {
-    /// The fleet's name. Defaults to the one in the fleet config, or the
-    /// only fleet running.
+    /// The project whose team to talk to. Default: the project you are in.
     #[arg(long)]
+    project: Option<String>,
+    /// A fleet started from a fleet file, by name.
+    #[arg(long, conflicts_with = "project")]
     fleet: Option<String>,
     /// The fleet config, to read the fleet's name from.
     #[arg(long, value_name = "FILE")]
@@ -263,15 +269,21 @@ enum ServeCmd {
 
 #[derive(Subcommand)]
 enum WorkersCmd {
-    /// Start the fleet: foreground by default.
+    /// Start this folder's team, in the foreground by default (24.5). With
+    /// no name, the folder's `default` team (its cork.toml, else home's).
     Up {
-        /// The fleet config (workers.toml, or .json).
-        #[arg(long, value_name = "FILE")]
+        /// The team to run. Running another team here swaps to it.
+        name: Option<String>,
+        /// Run a fleet file of the 16.2 shape as-is, instead of a team.
+        #[arg(long, value_name = "FILE", conflicts_with = "name")]
         config: Option<PathBuf>,
-        /// Run in the background, logging to <home>/workers/<fleet>.log.
+        /// Run in the background, logging to <home>/teams/<project>.log.
         #[arg(long)]
         detach: bool,
     },
+    /// The teams this folder can use, where each is defined, and which
+    /// folders run them.
+    List,
     /// Pools, sizes, busy and idle workers, restarts and unmatched tasks.
     Status {
         #[command(flatten)]
@@ -296,7 +308,8 @@ enum WorkersCmd {
         #[command(flatten)]
         pick: FleetPick,
     },
-    /// Re-read both files and apply count, model and command changes.
+    /// Re-read the files and apply changes. A team does this by itself
+    /// when its files change.
     Reload {
         #[command(flatten)]
         pick: FleetPick,
@@ -466,6 +479,13 @@ enum TaskCmd {
         /// `worker`.
         #[arg(long, value_parser = parse_skill)]
         skill: Option<String>,
+        /// The team's folder: run the task in a copy of it (24.7). Set by a
+        /// team; with --project.
+        #[arg(long, hide = true, requires = "project")]
+        folder: Option<PathBuf>,
+        /// The team's project (24.7). Set by a team; with --folder.
+        #[arg(long, hide = true, requires = "folder")]
+        project: Option<String>,
         #[arg(last = true, required = true)]
         command: Vec<String>,
     },
@@ -652,6 +672,15 @@ fn target_param(t: &str) -> (&'static str, String) {
 }
 
 fn main() {
+    // `cork workers` is another name for `cork team`, for one release (24.5).
+    if std::env::args()
+        .skip(1)
+        .find(|a| !a.starts_with('-'))
+        .as_deref()
+        == Some("workers")
+    {
+        eprintln!("cork: `cork workers` is now `cork team`; the old name works for this release");
+    }
     let cli = Cli::parse();
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
     let code = rt.block_on(dispatch(cli));
@@ -682,15 +711,19 @@ async fn main_inner(cli: Cli) -> Result<i32, ClientError> {
             return skill_cmd(action.as_ref(), name.as_deref(), cli.json);
         }
         Cmd::Init { here, force, .. } => {
-            let dir = if *here {
-                std::env::current_dir().map_err(internal)?
-            } else {
-                home.clone()
-            };
-            return init::init(&dir, !*here, *force);
+            if *here {
+                let dir = std::env::current_dir().map_err(internal)?;
+                return init::init_here(&dir, *force);
+            }
+            return init::init(&home, *force);
         }
-        Cmd::Projects { action } if !matches!(action, Some(ProjectsCmd::Prune { .. })) => {
-            return projects_cmd(&home, action.as_ref(), cli.profile.clone(), cli.json).await;
+        Cmd::Projects {
+            action: Some(ProjectsCmd::Add { .. } | ProjectsCmd::Remove { .. }),
+        } => {
+            return Err(usage(
+                "`cork projects add` and `remove` are gone (24): a folder is a project when you \
+                 start its team there. Run `cork team up` in the folder.",
+            ));
         }
         Cmd::Serve {
             action: Some(ServeCmd::Status),
@@ -747,10 +780,31 @@ async fn main_inner(cli: Cli) -> Result<i32, ClientError> {
             }
             return Ok(1);
         }
-        Cmd::Workers {
-            cmd: WorkersCmd::Up { config, detach },
-        } => return workers::up(&home, config.as_deref(), *detach).await,
-        Cmd::Workers {
+        Cmd::Team { cmd } if team::refused_for_agents(cmd) => {
+            return Err(usage(
+                "an agent running a task cannot start, scale or stop a team; ask the person (24.12)",
+            ));
+        }
+        Cmd::Team {
+            cmd:
+                WorkersCmd::Up {
+                    config: Some(config),
+                    detach,
+                    ..
+                },
+        } => return workers::up(&home, Some(config), *detach).await,
+        Cmd::Team {
+            cmd:
+                WorkersCmd::Up {
+                    name,
+                    config: None,
+                    detach,
+                },
+        } => return team::up(&home, name.as_deref(), *detach).await,
+        Cmd::Team {
+            cmd: WorkersCmd::List,
+        } => return team::list(&home, cli.json),
+        Cmd::Team {
             cmd:
                 c @ (WorkersCmd::Status { .. }
                 | WorkersCmd::Metrics { .. }
@@ -777,6 +831,7 @@ async fn main_inner(cli: Cli) -> Result<i32, ClientError> {
             };
             return workers::control(
                 &home,
+                pick.project.as_deref(),
                 pick.fleet.as_deref(),
                 pick.config.as_deref(),
                 req,
@@ -784,14 +839,14 @@ async fn main_inner(cli: Cli) -> Result<i32, ClientError> {
             )
             .await;
         }
-        Cmd::Workers {
+        Cmd::Team {
             cmd: WorkersCmd::Keywords { files },
         } => {
             let l = workers::load(&home, files.models.as_deref(), files.config.as_deref())?;
             workers::keywords(&l, cli.json);
             return Ok(0);
         }
-        Cmd::Workers {
+        Cmd::Team {
             cmd:
                 WorkersCmd::Match {
                     task_id: None,
@@ -856,7 +911,7 @@ async fn main_inner(cli: Cli) -> Result<i32, ClientError> {
         | Cmd::Init { .. }
         | Cmd::Skill { .. }
         | Cmd::Projects {
-            action: None | Some(ProjectsCmd::Add { .. } | ProjectsCmd::Remove { .. }),
+            action: Some(ProjectsCmd::Add { .. } | ProjectsCmd::Remove { .. }),
         }
         | Cmd::Token { .. }
         | Cmd::Stats { .. } => {
@@ -865,11 +920,12 @@ async fn main_inner(cli: Cli) -> Result<i32, ClientError> {
         Cmd::Debug {
             cmd: DebugCmd::Rebuild { .. },
         }
-        | Cmd::Workers {
+        | Cmd::Team {
             cmd:
                 WorkersCmd::Keywords { .. }
                 | WorkersCmd::Match { task_id: None, .. }
                 | WorkersCmd::Up { .. }
+                | WorkersCmd::List
                 | WorkersCmd::Status { .. }
                 | WorkersCmd::Metrics { .. }
                 | WorkersCmd::Scale { .. }
@@ -877,7 +933,7 @@ async fn main_inner(cli: Cli) -> Result<i32, ClientError> {
                 | WorkersCmd::Reload { .. }
                 | WorkersCmd::Down { .. },
         } => unreachable!(),
-        Cmd::Workers {
+        Cmd::Team {
             cmd:
                 WorkersCmd::Match {
                     task_id: Some(id),
@@ -1075,6 +1131,7 @@ async fn main_inner(cli: Cli) -> Result<i32, ClientError> {
         Cmd::Projects {
             action: Some(ProjectsCmd::Prune { older }),
         } => return prune(&home, &client, older, json).await,
+        Cmd::Projects { action: None } => return projects_list(&home, &client, json).await,
     }
     Ok(0)
 }
@@ -1241,13 +1298,14 @@ async fn tasks(
             after,
             replaces,
         } => {
-            let (channel, filled) = projects::resolve_channel(&home, &channel)?;
+            let (channel, filled) = projects::resolve_channel(&home, &client, &channel).await?;
             if filled && !json {
                 eprintln!("cork: posting to {channel}");
             } else if !json && matches!(channel.split('/').next(), Some("features" | "work")) {
                 eprintln!(
-                    "cork: {channel} belongs to no project; run this in a project's folder \
-                     (`cork projects add` there first) so the fleet knows where to work"
+                    "cork: {channel} belongs to no project, so no team will take it. Post from a \
+                     project's folder (start its team there with `cork team up`), or name the \
+                     channel in full: <project>/{channel}"
                 );
             }
             if let Some(file) = file {
@@ -1407,6 +1465,8 @@ async fn tasks(
             max_runtime,
             usage: usage_parser,
             skill,
+            folder,
+            project,
             command,
         } => {
             let target = match (id, &r.ready) {
@@ -1433,6 +1493,7 @@ async fn tasks(
                     usage: usage_parser,
                     skill,
                     home: home.clone(),
+                    team_folder: project.zip(folder),
                 },
             )
             .await);
@@ -1630,7 +1691,7 @@ async fn create_plan(
     let mut plan: PlanReq = serde_json::from_str(&text)
         .map_err(|e| usage(format!("{} is not a plan: {e}", file.display())))?;
     let ch = plan.channel.get_or_insert_with(|| channel.to_string());
-    *ch = projects::resolve_channel(home, ch)?.0;
+    *ch = projects::resolve_channel(home, client, ch).await?.0;
     if plan.tasks.iter().any(|t| !t.needs.is_empty()) {
         let l = workers::load(home, models, None)?;
         for t in &mut plan.tasks {
@@ -1767,98 +1828,40 @@ fn open_browser(url: &str) -> bool {
         .is_ok_and(|s| s.success())
 }
 
-/// `cork projects`, `add` and `remove`: they need no daemon. A change is
-/// posted to `cork/projects` when the board is up, so it can list them.
-async fn projects_cmd(
-    home: &Path,
-    action: Option<&ProjectsCmd>,
-    profile: Option<String>,
-    json: bool,
-) -> Result<i32, ClientError> {
-    match action {
-        None => {
-            let p = projects::Projects::load(home)?;
-            if json {
-                let list: Vec<Value> = p
-                    .map
-                    .iter()
-                    .map(|(n, f)| serde_json::json!({"name": n, "folder": f}))
-                    .collect();
-                print_json(&serde_json::json!({ "projects": list }));
-            } else if p.map.is_empty() {
-                eprintln!("cork: no projects yet; add one with `cork projects add` in its folder");
-            } else {
-                for (n, f) in &p.map {
-                    println!("{n}\t{}", f.display());
-                }
-            }
-            return Ok(0);
-        }
-        Some(ProjectsCmd::Add { folder, name }) => {
-            let folder = match folder {
-                Some(f) => f.clone(),
-                None => std::env::current_dir().map_err(internal)?,
-            };
-            let (name, new) = projects::add(home, &folder, name.as_deref())?;
-            let folder = &projects::Projects::load(home)?.map[&name];
-            if json {
-                print_json(&serde_json::json!({"name": name, "folder": folder, "added": new}));
-            } else if new {
-                println!("added project {name}: {}", folder.display());
-                println!(
-                    "post its features to {name}/features, or to `features` from inside the folder"
-                );
-            } else {
-                println!("{name} is already a project: {}", folder.display());
-            }
-        }
-        Some(ProjectsCmd::Remove { name }) => {
-            let folder = projects::remove(home, name)?;
-            if json {
-                print_json(&serde_json::json!({"name": name, "folder": folder, "removed": true}));
-            } else {
-                println!("removed project {name}; {} is untouched", folder.display());
-            }
-        }
-        Some(ProjectsCmd::Prune { .. }) => unreachable!(),
-    }
-    post_projects(home, profile).await;
-    Ok(0)
-}
-
-/// Tell the board the project names, never the folders. Like any command,
-/// this starts the daemon when none is running (8.4).
-async fn post_projects(home: &Path, profile: Option<String>) {
-    let Ok(p) = projects::Projects::load(home) else {
-        return;
+/// `cork projects` (24.12): every project the board knows, and the team
+/// running for each on this machine.
+async fn projects_list(home: &Path, client: &Client, json: bool) -> Result<i32, ClientError> {
+    let recs = projects::records(home);
+    let mut names = projects::board_projects(client).await;
+    names.extend(recs.keys().cloned());
+    names.sort();
+    names.dedup();
+    let row = |n: &String| {
+        let r = recs.get(n);
+        let team = r.filter(|r| r.running()).and_then(|r| r.team.clone());
+        (team, r.map(|r| r.folder.clone()))
     };
-    let conn = Connect {
-        home: home.to_path_buf(),
-        ..Connect::from_env(profile)
-    };
-    let client = match home::connect(&conn).await {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("cork: could not tell the board about projects: {e}");
-            return;
-        }
-    };
-    let names = p.names();
-    let mut labels = Labels::new();
-    labels.insert(projects::LABEL.into(), "list".into());
-    let text = if names.is_empty() {
-        "projects: none".to_string()
+    if json {
+        let list: Vec<Value> = names
+            .iter()
+            .map(|n| {
+                let (team, folder) = row(n);
+                serde_json::json!({"name": n, "team": team, "folder": folder})
+            })
+            .collect();
+        print_json(&serde_json::json!({ "projects": list }));
+    } else if names.is_empty() {
+        eprintln!("cork: no projects yet; start a team in a project's folder with `cork team up`");
     } else {
-        format!("projects: {}", names.join(", "))
-    };
-    let m = PostMessage {
-        text,
-        labels,
-        data: Some(serde_json::json!({ "projects": names })),
-    };
-    if let Err(e) = client.post_message(projects::CHANNEL, &m, None).await {
-        eprintln!("cork: could not tell the board about projects: {e}");
+        for n in &names {
+            match row(n) {
+                (Some(t), Some(f)) => println!("{n}\tteam {t}\t{}", f.display()),
+                (None, Some(f)) => println!("{n}\tno team running\t{}", f.display()),
+                _ => println!("{n}\tno team on this machine"),
+            }
+        }
     }
+    Ok(0)
 }
 
 /// `cork projects prune`: remove the copies of settled tasks.
@@ -1868,7 +1871,6 @@ async fn prune(
     older: Duration,
     json: bool,
 ) -> Result<i32, ClientError> {
-    let p = projects::Projects::load(home)?;
     let mut removed = vec![];
     for c in projects::copies(home) {
         if c.age < older {
@@ -1885,7 +1887,7 @@ async fn prune(
         if !settled {
             continue;
         }
-        match projects::remove_copy(&p, &c) {
+        match projects::remove_copy(&c) {
             Ok(()) => removed.push(c.path.display().to_string()),
             Err(e) => eprintln!("cork: could not remove {}: {e}", c.path.display()),
         }

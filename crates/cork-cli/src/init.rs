@@ -1,7 +1,7 @@
-//! `cork init` (HANDOFF 21.3): a starter fleet that runs as soon as it is
-//! written. A dummy pool is on; the Claude pools, the lead among them, are
-//! written out, commented. No skill files: each pool names its skill, and
-//! `cork tasks run` hands it over as `$CORK_SKILL` (22).
+//! `cork init` (HANDOFF 21.3, 24): starter teams that run as soon as they
+//! are written. The default team is free dummy workers; a real `mixed`
+//! team, with a lead, is beside it. No skill files: each pool names its
+//! skill, and `cork tasks run` hands it over as `$CORK_SKILL` (22).
 
 use cork_client::ClientError;
 use std::path::Path;
@@ -47,76 +47,69 @@ cost = 3
 keywords = ["general", "code", "docs"]
 "#;
 
-const WORKERS: &str = r#"# Which pools of workers run on this machine (HANDOFF 16.4).
-# Written by `cork init`. Start them with `cork workers up`, from any folder.
+const TEAMS: &str = r#"# Your teams (HANDOFF 24). Written by `cork init`.
 #
-# One fleet serves every project (HANDOFF 23). A project is a folder you add
-# with `cork projects add`; its channels start with its name: shop/features,
-# shop/work. `*/work/` below means every project's work.
+# A team is a named mix of models. Start one inside a project's folder:
+#   cork team up            # the default team below
+#   cork team up mixed      # a team by name
+# It only takes that project's cards and only works in copies of its folder.
+# Selects are read inside the project: "work/" is that project's work.
+# Edit a count while a team runs and it grows or shrinks by itself.
 
-[fleet]
-name = "{FLEET}"           # used in worker names, such as {FLEET}-dummy-1
-models = "models.toml"     # the model catalog, next to this file
+default = "dummy"          # the team a folder gets when it names none
+max_workers = 8            # cap for this machine, across every running team
 
-# Free pretend workers, so you can watch tasks flow before spending anything.
-# To go real: comment this pool out and uncomment the haiku pool below.
-[pool.dummy]
-model = "dummy"
-select = "*/work/"         # every project's work, and every channel under it
-count = 2                  # how many workers
+# Free pretend workers, so you can watch cards flow before spending anything.
+[team.dummy.pool.dummy]
+model = "dummy"            # select = "work/" is the default
+count = 2
 
-# Real agents. Each task runs in its own copy of its project's folder, on its
-# own branch, so agents never write in your folder or over each other.
-# [pool.haiku]
-# model = "haiku"
-# select = "*/work/"
-# skill = "worker"
-# count = 1
-# lease = "15m"            # how long a claim lasts between renewals
-# max_runtime = "30m"      # fail a task that runs longer than this
+# Real agents: a Sonnet lead that splits features into tasks, and a mix of
+# workers. To use it: `cork team up mixed`, or set default = "mixed" above.
+[team.mixed]
+max_workers = 6            # cap for this team
 
-# [pool.sonnet]
-# model = "sonnet"
-# select = "*/work/"
-# skill = "worker"         # what its agents get as $CORK_SKILL; worker is the default
-# count = 1
-# lease = "15m"
-# max_runtime = "1h"
+[team.mixed.pool.lead]
+model = "sonnet"
+select = "features/"       # only this pool takes the project's features
+count = 1
+lease = "30m"
 
-# The lead: takes each project's features, splits them into tasks in that
-# project's work, and reviews what the workers did. Only this pool may take
-# features. Hand it one from inside the project's folder:
-#   cork tasks create features "$(cat prd.md)" --label kind=feature
-# [pool.lead]
-# model = "sonnet"
-# select = "*/features/"
-# skill = "lead"           # the default for a pool on features
-# count = 1
-# lease = "30m"
+[team.mixed.pool.sonnet]
+model = "sonnet"
+count = 1
+max = 3
+lease = "15m"
+max_runtime = "1h"
+
+[team.mixed.pool.haiku]
+model = "haiku"
+count = 2
+max = 4
+lease = "15m"
+max_runtime = "30m"
 "#;
 
-fn fleet_name(dir: &Path, global: bool) -> String {
-    if global {
-        return "local".into();
-    }
-    let raw = dir
-        .file_name()
-        .map(|n| n.to_string_lossy().to_lowercase())
-        .unwrap_or_default();
-    let mut s: String = raw
-        .chars()
-        .map(|c| {
-            if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    s = s.trim_matches('-').chars().take(32).collect();
-    let s = s.trim_end_matches('-').to_string();
-    if s.is_empty() { "local".into() } else { s }
-}
+const HERE: &str = r#"# This project's Cork settings (HANDOFF 24.4). Written by `cork init --here`.
+# Commit it, and anyone who clones the project gets the same team.
+# Teams and models here win over ones of the same name in ~/.config/cork.
+
+# name = "{NAME}"          # the project's name; default: the folder's name
+default = "{NAME}"         # the team `cork team up` runs here
+# include = ["~/teams/frontend.toml"]   # more team files to look in
+
+[team.{NAME}.pool.lead]
+model = "sonnet"
+select = "features/"
+count = 1
+lease = "30m"
+
+[team.{NAME}.pool.haiku]
+model = "haiku"
+count = 2
+max = 4
+lease = "15m"
+"#;
 
 /// The models.toml `init` writes.
 fn models() -> String {
@@ -125,32 +118,37 @@ fn models() -> String {
         .replace("{SONNET}", &CLAUDE.replace("{BUDGET}", "2.00"))
 }
 
-/// Write the two files into `dir`. Exits 2, writing nothing, if any is
-/// already there and `force` is off.
-pub fn init(dir: &Path, global: bool, force: bool) -> Result<i32, ClientError> {
-    let internal = |e: std::io::Error| ClientError::new("internal", e.to_string());
-    let files = ["workers.toml", "models.toml"];
-    if !force {
-        let there: Vec<&str> = files
-            .iter()
-            .copied()
-            .filter(|f| dir.join(f).exists())
-            .collect();
-        if !there.is_empty() {
-            return Err(ClientError::new(
-                "usage",
-                format!(
-                    "{} already in {}; pass --force to overwrite",
-                    there.join(", "),
-                    dir.display()
-                ),
-            ));
-        }
+fn refuse_existing(dir: &Path, files: &[&str], force: bool) -> Result<(), ClientError> {
+    if force {
+        return Ok(());
     }
-    std::fs::create_dir_all(dir).map_err(internal)?;
-    let dir = std::fs::canonicalize(dir).map_err(internal)?;
-    let workers = WORKERS.replace("{FLEET}", &fleet_name(&dir, global));
-    std::fs::write(dir.join("workers.toml"), workers).map_err(internal)?;
+    let there: Vec<&str> = files
+        .iter()
+        .copied()
+        .filter(|f| dir.join(f).exists())
+        .collect();
+    if there.is_empty() {
+        return Ok(());
+    }
+    Err(ClientError::new(
+        "usage",
+        format!(
+            "{} already in {}; pass --force to overwrite",
+            there.join(", "),
+            dir.display()
+        ),
+    ))
+}
+
+/// Write `teams.toml` and `models.toml` into the home. Exits 2, writing
+/// nothing, if either is there and `force` is off.
+pub fn init(home: &Path, force: bool) -> Result<i32, ClientError> {
+    let internal = |e: std::io::Error| ClientError::new("internal", e.to_string());
+    let files = ["teams.toml", "models.toml"];
+    refuse_existing(home, &files, force)?;
+    std::fs::create_dir_all(home).map_err(internal)?;
+    let dir = std::fs::canonicalize(home).map_err(internal)?;
+    std::fs::write(dir.join("teams.toml"), TEAMS).map_err(internal)?;
     std::fs::write(dir.join("models.toml"), models()).map_err(internal)?;
     for f in files {
         println!("wrote {}", dir.join(f).display());
@@ -158,11 +156,27 @@ pub fn init(dir: &Path, global: bool, force: bool) -> Result<i32, ClientError> {
     println!();
     println!("next:");
     println!("  cork serve --detach                  # start the board");
-    println!("  cork workers up --detach             # start the dummy workers");
     println!("  cd <a project folder>");
-    println!("  cork projects add                    # let agents work there");
+    println!("  cork team up --detach                # start its team (dummy workers)");
     println!("  cork tasks create work \"Say hello\"   # give them something to do");
     println!("  cork inspect                         # watch it on the board");
+    Ok(0)
+}
+
+/// `cork init --here`: a `cork.toml` for this folder, with its own team.
+pub fn init_here(dir: &Path, force: bool) -> Result<i32, ClientError> {
+    let internal = |e: std::io::Error| ClientError::new("internal", e.to_string());
+    refuse_existing(dir, &["cork.toml"], force)?;
+    let dir = std::fs::canonicalize(dir).map_err(internal)?;
+    let name = crate::projects::slug(&dir.file_name().unwrap_or_default().to_string_lossy());
+    let name = if name.is_empty() {
+        "project".to_string()
+    } else {
+        name
+    };
+    std::fs::write(dir.join("cork.toml"), HERE.replace("{NAME}", &name)).map_err(internal)?;
+    println!("wrote {}", dir.join("cork.toml").display());
+    println!("start its team here with `cork team up`");
     Ok(0)
 }
 
@@ -171,57 +185,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fleet_names_from_folders() {
-        assert_eq!(fleet_name(Path::new("/x/My Project"), false), "my-project");
-        assert_eq!(fleet_name(Path::new("/x/cork"), false), "cork");
-        assert_eq!(fleet_name(Path::new("/x/..."), false), "local");
-        assert_eq!(fleet_name(Path::new("/x/repo"), true), "local");
-        assert_eq!(fleet_name(Path::new(&"a".repeat(40)), false).len(), 32);
-    }
-
-    #[test]
     fn the_templates_load() {
-        let models = models();
-        let workers = WORKERS.replace("{FLEET}", "demo");
-        let f = cork_fleet::Fleet::parse(&workers, &models).unwrap();
-        assert_eq!(f.pools.len(), 1);
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("home");
+        let proj = t.path().join("shop");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::write(home.join("teams.toml"), TEAMS).unwrap();
+        std::fs::write(home.join("models.toml"), models()).unwrap();
+        let teams = cork_fleet::Teams::load(&home, Some(&proj)).unwrap();
+        assert_eq!(teams.machine_cap, Some(8));
+        assert_eq!(teams.pick(None).unwrap(), "dummy");
+        let f = teams.build("dummy", "shop").unwrap();
         assert_eq!(f.pools["dummy"].count, 2);
-        assert_eq!(
-            f.catalog.models["haiku"].usage.as_deref(),
-            Some("claude-json")
-        );
-        // Uncommenting the Claude pools gives a fleet that loads too.
-        let keys = [
-            "[pool.",
-            "model ",
-            "select ",
-            "skill ",
-            "count ",
-            "lease ",
-            "max_runtime ",
-        ];
-        let real: String = workers
-            .lines()
-            .map(|l| match l.strip_prefix("# ") {
-                Some(rest) if keys.iter().any(|k| rest.starts_with(k)) => rest,
-                _ => l,
-            })
-            .map(|l| format!("{l}\n"))
-            .collect();
-        let f = cork_fleet::Fleet::parse(&real, &models).unwrap();
-        assert_eq!(f.pools.len(), 4);
+        assert_eq!(f.pools["dummy"].select.to_param(), "shop/work/");
+        let f = teams.build("mixed", "shop").unwrap();
+        assert_eq!(f.pools.len(), 3);
+        assert_eq!(f.pools["lead"].skill, "lead");
+        assert_eq!(f.pools["haiku"].skill, "worker");
         assert_eq!(f.pools["haiku"].usage.as_deref(), Some("claude-json"));
         assert!(f.pools["haiku"].command[2].contains("--model haiku"));
         // One method for every pool: the same line reads $CORK_SKILL, and
         // only the pool's declared skill differs.
-        assert_eq!(f.pools["lead"].skill, "lead");
-        assert_eq!(f.pools["haiku"].skill, "worker");
         for p in ["haiku", "sonnet", "lead"] {
             assert!(
                 f.pools[p].command[2].contains(r#"$(cat "$CORK_SKILL")"#),
                 "{p}"
             );
         }
-        assert!(!models.contains("cork-skill.md"));
+        assert!(!models().contains("cork-skill.md"));
+
+        std::fs::write(proj.join("cork.toml"), HERE.replace("{NAME}", "shop")).unwrap();
+        let teams = cork_fleet::Teams::load(&home, Some(&proj)).unwrap();
+        assert_eq!(teams.pick(None).unwrap(), "shop");
+        assert_eq!(teams.build("shop", "shop").unwrap().pools.len(), 2);
     }
 }

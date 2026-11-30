@@ -10,6 +10,7 @@
 
 use crate::config::{Fleet, Pool};
 use crate::routing::{TaskFacts, choose, overlaps, rank, verdict};
+use crate::slots::{Slot, Slots, Waiter};
 use cork_api::{ChannelsOut, TasksPage};
 use cork_client::home::{Connect, reconnect};
 use cork_client::{Client, query};
@@ -43,8 +44,33 @@ const STDERR_KEEP: usize = 2048;
 /// Those are races, not crashes.
 const RACE_CODES: [&str; 4] = ["task_claimed", "invalid_state", "not_found", "forbidden"];
 
+/// A team as `cork team up` loads it (24.3, 24.4): its fleet, every file it
+/// was built from, and the machine cap.
+pub struct Loaded {
+    pub fleet: Fleet,
+    pub files: Vec<PathBuf>,
+    pub machine_cap: Option<usize>,
+}
+
+/// Rebuild the team from its files. `Some(name)` switches to that team.
+pub type Loader = Arc<dyn Fn(Option<&str>) -> Result<Loaded, String> + Send + Sync>;
+
+/// What a team adds to a fleet (24): the folder it works in, how to read
+/// its files again, and the machine cap it shares with every other team.
+pub struct TeamRun {
+    /// The project's folder; every task runs in a copy of it (24.7).
+    pub folder: PathBuf,
+    /// A hash of the machine and the folder, never the path (24.8).
+    pub folder_id: String,
+    pub load: Loader,
+    pub files: Vec<PathBuf>,
+    pub machine_cap: Option<usize>,
+}
+
 pub struct Options {
     pub fleet: Fleet,
+    /// Set when the fleet is a team (24).
+    pub team: Option<TeamRun>,
     /// The `cork` binary that children run.
     pub cork_exe: PathBuf,
     pub conn: Connect,
@@ -56,8 +82,24 @@ pub fn socket_path(home: &std::path::Path, fleet: &str) -> PathBuf {
     home.join("workers").join(format!("{fleet}.sock"))
 }
 
+/// A team's control socket: `<home>/teams/<project>.sock` (24.12).
+pub fn team_socket_path(home: &std::path::Path, project: &str) -> PathBuf {
+    home.join("teams").join(format!("{project}.sock"))
+}
+
+/// What this machine remembers of a project's team (24.8):
+/// `<home>/teams/<project>.json`, with its folder, team and process id.
+/// It stays after the team stops, without a process id, so the folder is
+/// still known as that project's.
+pub fn team_record_path(home: &std::path::Path, project: &str) -> PathBuf {
+    home.join("teams").join(format!("{project}.json"))
+}
+
 #[derive(Debug)]
 struct Busy {
+    /// The machine slot it holds while it runs (24.6); freed when dropped.
+    #[allow(dead_code)]
+    slot: Option<Slot>,
     task_id: String,
     pid: Option<u32>,
     started: Instant,
@@ -192,6 +234,34 @@ struct State {
     usage: BTreeMap<(String, String), UsageTotals>,
     /// Times each pool was paused for a crash loop.
     crash_loops: BTreeMap<String, u64>,
+    team: Option<TeamState>,
+}
+
+/// A running team's own state (24).
+struct TeamState {
+    folder: PathBuf,
+    folder_id: String,
+    load: Loader,
+    /// Each file and the time it last changed, to apply edits (24.5).
+    watched: Vec<(PathBuf, Option<std::time::SystemTime>)>,
+    machine_cap: Option<usize>,
+    slots: Slots,
+    /// When this team started waiting for a slot, if it waits now.
+    waiting_since: Option<u64>,
+    /// Ready tasks it would start now if the machine had slots.
+    waiting: usize,
+}
+
+fn mtimes(files: &[PathBuf]) -> Vec<(PathBuf, Option<std::time::SystemTime>)> {
+    files
+        .iter()
+        .map(|f| {
+            (
+                f.clone(),
+                std::fs::metadata(f).and_then(|m| m.modified()).ok(),
+            )
+        })
+        .collect()
 }
 
 /// Usage totals from the records wrappers leave in `$CORK_USAGE_REPORT`.
@@ -233,7 +303,10 @@ pub async fn run(o: Options) -> Result<i32, String> {
         .await
         .map_err(|e| e.to_string())?;
     let me = client.whoami().await.map_err(|e| e.to_string())?;
-    let sock = socket_path(&o.home, &o.fleet.name);
+    let sock = match &o.team {
+        Some(_) => team_socket_path(&o.home, &o.fleet.name),
+        None => socket_path(&o.home, &o.fleet.name),
+    };
     let listener = bind(&sock).await?;
     let usage_dir = o
         .home
@@ -247,6 +320,16 @@ pub async fn run(o: Options) -> Result<i32, String> {
         ps.reconcile(&o.fleet.name, name);
         pools.insert(name.clone(), ps);
     }
+    let team = o.team.map(|t| TeamState {
+        watched: mtimes(&t.files),
+        slots: Slots::new(&o.home, &o.fleet.name),
+        folder: t.folder,
+        folder_id: t.folder_id,
+        load: t.load,
+        machine_cap: t.machine_cap,
+        waiting_since: None,
+        waiting: 0,
+    });
     let shared = Arc::new(Shared {
         state: Mutex::new(State {
             fleet: o.fleet,
@@ -263,6 +346,7 @@ pub async fn run(o: Options) -> Result<i32, String> {
             started: Instant::now(),
             usage: BTreeMap::new(),
             crash_loops: BTreeMap::new(),
+            team,
         }),
         kick: Notify::new(),
         client: Mutex::new(client),
@@ -273,13 +357,29 @@ pub async fn run(o: Options) -> Result<i32, String> {
     });
     {
         let st = shared.state.lock().await;
-        eprintln!(
-            "cork workers: fleet {} up as {} with {} pools; control socket {}",
-            st.fleet.name,
-            me.person,
-            st.pools.len(),
-            sock.display()
-        );
+        match (&st.team, &st.fleet.team) {
+            (Some(t), Some(team)) => {
+                eprintln!(
+                    "cork team: {team} up for {} in {} as {} with {} pools{}; control socket {}",
+                    st.fleet.name,
+                    t.folder.display(),
+                    me.person,
+                    st.pools.len(),
+                    t.machine_cap
+                        .map(|c| format!(", machine cap {c}"))
+                        .unwrap_or_default(),
+                    sock.display()
+                );
+                write_record(&shared.home, &st, true);
+            }
+            _ => eprintln!(
+                "cork workers: fleet {} up as {} with {} pools; control socket {}",
+                st.fleet.name,
+                me.person,
+                st.pools.len(),
+                sock.display()
+            ),
+        }
     }
 
     {
@@ -314,13 +414,74 @@ pub async fn run(o: Options) -> Result<i32, String> {
         if finished(&shared).await {
             break;
         }
+        watch_files(&shared).await;
         round(&shared).await;
         post_roster(&shared, true).await;
     }
     post_roster(&shared, false).await;
     let _ = std::fs::remove_file(&sock);
+    {
+        let st = shared.state.lock().await;
+        if let Some(t) = &st.team {
+            t.slots.done_waiting();
+            write_record(&shared.home, &st, false);
+        }
+    }
     eprintln!("cork workers: fleet stopped");
     Ok(0)
+}
+
+/// Write `<home>/teams/<project>.json` (24.8). `running` false keeps the
+/// folder known as this project's, with no process.
+fn write_record(home: &std::path::Path, st: &State, running: bool) {
+    let Some(t) = &st.team else { return };
+    let v = json!({
+        "project": st.fleet.name,
+        "team": st.fleet.team,
+        "folder": t.folder,
+        "folder_id": t.folder_id,
+        "pid": if running { Some(std::process::id()) } else { None },
+    });
+    let path = team_record_path(home, &st.fleet.name);
+    if let Some(d) = path.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let _ = std::fs::write(path, format!("{v:#}\n"));
+}
+
+/// Apply edits to a team's files as they happen (24.5): a changed file
+/// reloads the team, as `cork team reload` does.
+async fn watch_files(shared: &Arc<Shared>) {
+    let mut st = shared.state.lock().await;
+    if st.shutdown.is_some() {
+        return;
+    }
+    let Some(t) = &st.team else { return };
+    let now: Vec<_> = t
+        .watched
+        .iter()
+        .map(|(f, _)| {
+            (
+                f.clone(),
+                std::fs::metadata(f).and_then(|m| m.modified()).ok(),
+            )
+        })
+        .collect();
+    if now == t.watched {
+        return;
+    }
+    let load = t.load.clone();
+    let v = reload_team(&mut st, load(None));
+    if let Some(t) = &mut st.team {
+        // Even a file that failed to load is not read again until it changes.
+        if v["ok"] != true {
+            t.watched = now;
+        }
+    }
+    eprintln!(
+        "cork team: files changed: {}",
+        v["message"].as_str().or(v["error"].as_str()).unwrap_or("")
+    );
 }
 
 async fn finished(shared: &Shared) -> bool {
@@ -344,7 +505,7 @@ async fn bind(sock: &std::path::Path) -> Result<tokio::net::UnixListener, String
     if sock.exists() {
         if tokio::net::UnixStream::connect(sock).await.is_ok() {
             return Err(format!(
-                "a fleet is already running on {}; stop it with `cork workers down`",
+                "a fleet is already running on {}; stop it with `cork team down`",
                 sock.display()
             ));
         }
@@ -512,6 +673,9 @@ async fn round(shared: &Arc<Shared>) {
 
     let mut unmatched = vec![];
     let fleet_name = st.fleet.name.clone();
+    if let Some(t) = &mut st.team {
+        t.waiting = 0;
+    }
     for r in &ready {
         let id = &r.task.id;
         if st.inflight.contains_key(id) || st.cooldown.contains_key(id) {
@@ -555,9 +719,69 @@ async fn round(shared: &Arc<Shared>) {
             continue;
         };
         let pool_name = pool.name.clone();
-        start(shared, &mut st, &fleet_name, &pool_name, id);
+        // The machine cap (24.6): a worker runs only while it holds a slot.
+        let slot = match machine_slot(&mut st) {
+            Ok(s) => s,
+            Err(()) => {
+                if let Some(t) = &mut st.team {
+                    t.waiting += 1;
+                }
+                continue;
+            }
+        };
+        start(shared, &mut st, &fleet_name, &pool_name, id, slot);
     }
     st.unmatched = unmatched;
+    // Say whether this team waits for a slot, so the others let it in (24.6).
+    let below_min = below_min(&st);
+    if let Some(t) = &mut st.team {
+        if t.waiting > 0 {
+            let since = *t.waiting_since.get_or_insert_with(Slots::now_ms);
+            t.slots.wait(&Waiter {
+                team: String::new(),
+                below_min,
+                since_ms: since,
+                wants: t.waiting,
+            });
+        } else if t.waiting_since.take().is_some() {
+            t.slots.done_waiting();
+        }
+    }
+}
+
+/// Is the team running fewer tasks than its pools' minimums add up to?
+fn below_min(st: &State) -> bool {
+    let busy: usize = st
+        .pools
+        .values()
+        .map(|p| p.workers.iter().filter(|w| w.busy.is_some()).count())
+        .sum();
+    let min: usize = st
+        .pools
+        .values()
+        .filter(|p| !p.removed)
+        .map(|p| p.spec.min)
+        .sum();
+    busy < min
+}
+
+/// A machine slot for one more worker: `Ok(None)` when there is no cap,
+/// `Err` when the machine is full or the slot is owed to another team.
+fn machine_slot(st: &mut State) -> Result<Option<Slot>, ()> {
+    let below = below_min(st);
+    let Some(t) = &mut st.team else {
+        return Ok(None);
+    };
+    let Some(cap) = t.machine_cap else {
+        return Ok(None);
+    };
+    let me = Waiter {
+        team: String::new(),
+        below_min: below,
+        since_ms: t.waiting_since.unwrap_or_else(Slots::now_ms),
+        wants: 1,
+    };
+    t.slots.take(cap, &me).map(Some).ok_or(())
 }
 
 /// Grow or shrink pools with `[autoscale]` (16.5), within min and max.
@@ -599,7 +823,15 @@ fn autoscale(st: &mut State, ready: &[Ready], person: &str, now: Instant) {
 }
 
 /// Start a child on the pool's free worker for this task.
-fn start(shared: &Arc<Shared>, st: &mut State, fleet: &str, pool_name: &str, task_id: &str) {
+fn start(
+    shared: &Arc<Shared>,
+    st: &mut State,
+    fleet: &str,
+    pool_name: &str,
+    task_id: &str,
+    machine_slot: Option<Slot>,
+) {
+    let team = st.team.as_ref().map(|t| t.folder.clone());
     let now = Instant::now();
     let p = st.pools.get_mut(pool_name).expect("pool");
     let Some(i) = p.free_worker(now) else {
@@ -623,6 +855,10 @@ fn start(shared: &Arc<Shared>, st: &mut State, fleet: &str, pool_name: &str, tas
         cmd.arg("--usage").arg(u);
     }
     cmd.arg("--skill").arg(&spec.skill);
+    // A team's tasks run in copies of its own folder (24.7).
+    if let Some(folder) = &team {
+        cmd.arg("--folder").arg(folder).arg("--project").arg(fleet);
+    }
     cmd.arg("--").args(&spec.command);
     cmd.envs(&spec.env)
         .env("CORK_MODEL", &spec.model.name)
@@ -671,6 +907,7 @@ fn start(shared: &Arc<Shared>, st: &mut State, fleet: &str, pool_name: &str, tas
     let profile = w.profile.clone();
     let slot = w.slot;
     w.busy = Some(Busy {
+        slot: machine_slot,
         task_id: task_id.to_string(),
         pid,
         started: now,
@@ -880,7 +1117,7 @@ async fn announce(shared: &Shared) {
                 (
                     n.clone(),
                     format!(
-                        "Fleet {fleet}: pool {n} is paused after {CRASH_LIMIT} crashes in 60 s. Last error: {e}\nResume it with `cork workers scale {n} <n>` or `cork workers reload`."
+                        "Fleet {fleet}: pool {n} is paused after {CRASH_LIMIT} crashes in 60 s. Last error: {e}\nResume it with `cork team scale {n} <n>` or `cork team reload`."
                     ),
                 )
             })
@@ -925,13 +1162,25 @@ fn roster(st: &State, up: bool) -> Value {
             })
         })
         .collect();
-    json!({"fleet": st.fleet.name, "up": up, "pools": pools})
+    let mut r = json!({"fleet": st.fleet.name, "up": up, "pools": pools});
+    if let Some(t) = &st.team {
+        // A team says which project and team it is, and a hash of its
+        // folder, never the folder itself (24.8, 24.10).
+        r["project"] = json!(st.fleet.name);
+        r["team"] = json!(st.fleet.team);
+        r["folder_id"] = json!(t.folder_id);
+    }
+    r
 }
 
 fn roster_text(r: &Value) -> String {
     let fleet = r["fleet"].as_str().unwrap_or("");
+    let who = match r["team"].as_str() {
+        Some(team) => format!("Team {team} for {fleet}"),
+        None => format!("Fleet {fleet}"),
+    };
     if r["up"] != true {
-        return format!("Fleet {fleet} is down.");
+        return format!("{who} is down.");
     }
     let pools: Vec<String> = r["pools"]
         .as_array()
@@ -948,7 +1197,7 @@ fn roster_text(r: &Value) -> String {
             )
         })
         .collect();
-    format!("Fleet {fleet} is up: {}.", pools.join(", "))
+    format!("{who} is up: {}.", pools.join(", "))
 }
 
 /// Post the roster to `cork/fleet` when it differs from the last one posted:
@@ -1258,10 +1507,21 @@ async fn handle(shared: &Arc<Shared>, req: &Value) -> Value {
                 None => err(format!("no pool `{pool}`")),
             }
         }
-        "reload" => {
+        "reload" | "use" => {
             let channels = board_channels(shared).await;
             let mut st = shared.state.lock().await;
-            let mut v = reload(&mut st);
+            let mut v = match (&st.team, op) {
+                (Some(t), _) => {
+                    let load = t.load.clone();
+                    let name = req["team"].as_str().map(str::to_string);
+                    reload_team(&mut st, load(name.as_deref()))
+                }
+                (None, "use") => err("this fleet is not a team"),
+                (None, _) => reload(&mut st),
+            };
+            if op == "use" && v["ok"] == true {
+                write_record(&shared.home, &st, true);
+            }
             if v["ok"] == true {
                 let o = pool_overlaps(&st, &channels);
                 if !o.is_empty() {
@@ -1312,6 +1572,7 @@ fn status(st: &State) -> Value {
                 "tier": p.spec.model.tier,
                 "select": p.spec.select.to_param(),
                 "target": p.target,
+                "file_count": p.spec.count,
                 "min": p.spec.min,
                 "max": p.spec.max,
                 "live": live.len(),
@@ -1327,8 +1588,20 @@ fn status(st: &State) -> Value {
             })
         })
         .collect();
+    let team = st.team.as_ref().map(|t| {
+        json!({
+            "name": st.fleet.team,
+            "folder": t.folder,
+            "files": t.watched.iter().map(|(f, _)| f.clone()).collect::<Vec<_>>(),
+            "machine_cap": t.machine_cap,
+            "slots_in_use": t.machine_cap.map(|_| t.slots.in_use()),
+            "waiting": t.waiting,
+            "waiting_teams": t.slots.waiting().iter().map(|w| json!({"team": w.team, "wants": w.wants, "below_min": w.below_min})).collect::<Vec<_>>(),
+        })
+    });
     json!({
         "ok": true,
+        "team": team,
         "fleet": st.fleet.name,
         "person": st.person,
         "config": st.fleet.config_path,
@@ -1385,16 +1658,68 @@ fn scale(st: &mut State, pool: &str, count: &str) -> Value {
     p.crashes.clear();
     p.reconcile(&fleet, pool);
     st.announced.remove(pool);
-    json!({"ok": true, "message": format!("pool {pool}: {cur} -> {want}")})
+    let mut msg = format!("pool {pool}: {cur} -> {want}");
+    // The machine cap does not refuse a scale: the workers wait (24.6).
+    if want > cur
+        && let Some(t) = &st.team
+        && let Some(cap) = t.machine_cap
+        && t.slots.in_use() >= cap
+    {
+        msg.push_str(&format!(
+            "; the machine cap ({cap}) is full, so they start as slots free"
+        ));
+    }
+    json!({"ok": true, "message": msg})
 }
 
 /// Re-read both files and apply count, model and command changes (16.3).
 fn reload(st: &mut State) -> Value {
     let path = st.fleet.config_path.clone();
-    let new = match Fleet::load(&path) {
-        Ok(f) => f,
-        Err(e) => return err(format!("kept the running config: {e}")),
+    match Fleet::load(&path) {
+        Ok(f) => apply(st, f, false),
+        Err(e) => err(format!("kept the running config: {e}")),
+    }
+}
+
+/// Apply a team as just read from its files (24.5).
+fn reload_team(st: &mut State, new: Result<Loaded, String>) -> Value {
+    let new = match new {
+        Ok(l) => l,
+        Err(e) => return err(format!("kept the running team: {e}")),
     };
+    let from = st.fleet.team.clone();
+    // Another team is a new set of pools: each takes its file's size.
+    let swap = new.fleet.team != from;
+    let mut v = apply(st, new.fleet, swap);
+    if v["ok"] == true
+        && let Some(t) = &mut st.team
+    {
+        t.watched = mtimes(&new.files);
+        if t.machine_cap != new.machine_cap {
+            let m = v["message"].as_str().unwrap_or("").to_string();
+            let cap = |c: Option<usize>| c.map_or("none".to_string(), |c| c.to_string());
+            v["message"] = json!(format!(
+                "{m}; machine cap {} -> {}",
+                cap(t.machine_cap),
+                cap(new.machine_cap)
+            ));
+            t.machine_cap = new.machine_cap;
+        }
+        if from != st.fleet.team {
+            let m = v["message"].as_str().unwrap_or("").to_string();
+            v["message"] = json!(format!(
+                "team {} -> {}: {m}",
+                from.unwrap_or_default(),
+                st.fleet.team.clone().unwrap_or_default()
+            ));
+        }
+    }
+    v
+}
+
+/// Apply a new config. A pool whose lines did not change keeps its size,
+/// so a `scale` lasts until its lines change (24.5).
+fn apply(st: &mut State, new: Fleet, reset: bool) -> Value {
     if new.name != st.fleet.name {
         return err(format!(
             "kept the running config: the fleet name changed from {} to {}; run `down` and `up` instead",
@@ -1410,11 +1735,14 @@ fn reload(st: &mut State) -> Value {
                     p.generation += 1;
                     changes.push(format!("{name}: new workers ({})", spec.model.name));
                 }
-                if p.target != spec.count {
+                let changed = reset || p.spec.as_ref() != spec || p.removed;
+                if changed && p.target != spec.count {
                     changes.push(format!("{name}: {} -> {}", p.target, spec.count));
                 }
                 p.spec = Arc::new(spec.clone());
-                p.target = spec.count;
+                if changed {
+                    p.target = spec.count;
+                }
                 p.removed = false;
                 p.paused = None;
                 p.crashes.clear();
@@ -1506,7 +1834,7 @@ async fn signals(shared: Arc<Shared>) {
 pub async fn call(sock: &std::path::Path, req: &Value) -> Result<Value, String> {
     let stream = tokio::net::UnixStream::connect(sock).await.map_err(|e| {
         format!(
-            "no fleet answers on {} ({e}); start one with `cork workers up`",
+            "no fleet answers on {} ({e}); start one with `cork team up`",
             sock.display()
         )
     })?;
@@ -1539,6 +1867,7 @@ mod tests {
     fn busy(p: &mut PoolState, slot: usize) {
         let w = p.workers.iter_mut().find(|w| w.slot == slot).unwrap();
         w.busy = Some(Busy {
+            slot: None,
             task_id: format!("t{slot}"),
             pid: None,
             started: Instant::now(),
@@ -1617,6 +1946,7 @@ mod tests {
             started: Instant::now(),
             usage: BTreeMap::new(),
             crash_loops: BTreeMap::new(),
+            team: None,
         };
         for n in 0..5 {
             assert!(st.pools["strong"].paused.is_none(), "paused after {n}");

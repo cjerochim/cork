@@ -1,122 +1,21 @@
-//! Projects (HANDOFF 23): a project is a folder you add, and the first part
-//! of a channel (`shop/features`, `shop/work`). The list lives in
-//! `<home>/projects.toml`. The wrapper runs each task of a project in its
-//! own copy of the folder: a git worktree under `<home>/worktrees`.
+//! Projects (HANDOFF 23, 24): a project is a folder, and the first part of
+//! a channel (`shop/features`, `shop/work`). Nothing is registered (24): a
+//! folder is known as a project when it has a `cork.toml`, or when a team
+//! was started in it on this machine. The wrapper runs each task of a
+//! project in its own copy of the folder: a git worktree under
+//! `<home>/worktrees`.
 
-use cork_client::ClientError;
+use cork_client::{Client, ClientError};
 use cork_core::channel::{FEATURES, RESERVED_PROJECTS, WORK, project_of};
-use serde::{Deserialize, Serialize};
+use cork_fleet::team::PROJECT_FILE;
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
-/// Where the board hears about projects: names only, never folders.
-pub const CHANNEL: &str = "cork/projects";
-/// The label on those posts.
-pub const LABEL: &str = "projects.roster";
-
 fn usage(msg: impl Into<String>) -> ClientError {
     ClientError::new("usage", msg)
-}
-
-fn internal(e: impl std::fmt::Display) -> ClientError {
-    ClientError::new("internal", e.to_string())
-}
-
-#[derive(Debug, Default, Serialize, Deserialize)]
-struct File {
-    #[serde(default)]
-    project: BTreeMap<String, Entry>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct Entry {
-    folder: String,
-}
-
-/// The projects on this machine: name to folder.
-#[derive(Debug, Default, Clone)]
-pub struct Projects {
-    pub map: BTreeMap<String, PathBuf>,
-}
-
-pub fn file(home: &Path) -> PathBuf {
-    home.join("projects.toml")
-}
-
-fn expand(p: &str) -> PathBuf {
-    match (p.strip_prefix("~/"), std::env::var_os("HOME")) {
-        (Some(rest), Some(h)) => PathBuf::from(h).join(rest),
-        _ => PathBuf::from(p),
-    }
-}
-
-impl Projects {
-    pub fn load(home: &Path) -> Result<Self, ClientError> {
-        let path = file(home);
-        let text = match std::fs::read_to_string(&path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(e) => return Err(usage(format!("cannot read {}: {e}", path.display()))),
-        };
-        let f: File = toml::from_str(&text)
-            .map_err(|e| usage(format!("{} is not a projects file: {e}", path.display())))?;
-        Ok(Self {
-            map: f
-                .project
-                .into_iter()
-                .map(|(n, e)| (n, expand(&e.folder)))
-                .collect(),
-        })
-    }
-
-    fn save(&self, home: &Path) -> Result<(), ClientError> {
-        let f = File {
-            project: self
-                .map
-                .iter()
-                .map(|(n, p)| {
-                    (
-                        n.clone(),
-                        Entry {
-                            folder: p.display().to_string(),
-                        },
-                    )
-                })
-                .collect(),
-        };
-        let body = toml::to_string(&f).map_err(internal)?;
-        let text = format!(
-            "# The folders Cork's agents may work in (HANDOFF 23).\n\
-             # Written by `cork projects add` and `cork projects remove`.\n\n{body}"
-        );
-        std::fs::create_dir_all(home).map_err(internal)?;
-        std::fs::write(file(home), text).map_err(internal)
-    }
-
-    /// The names, for the board's roster.
-    pub fn names(&self) -> Vec<String> {
-        self.map.keys().cloned().collect()
-    }
-
-    fn closest(&self, w: &str) -> Option<&str> {
-        let (d, best) = self
-            .map
-            .keys()
-            .map(|k| (cork_fleet::catalog::edit_distance(w, k), k.as_str()))
-            .min()?;
-        (d <= (w.chars().count() / 3).max(2)).then_some(best)
-    }
-
-    /// The project whose folder holds `dir`, the deepest if they nest.
-    fn holding(&self, dir: &Path) -> Option<&str> {
-        self.map
-            .iter()
-            .filter(|(_, f)| dir.starts_with(f))
-            .max_by_key(|(_, f)| f.components().count())
-            .map(|(n, _)| n.as_str())
-    }
 }
 
 /// A project name from a folder name: lowercase, `[a-z0-9_-]`, at most 32
@@ -145,115 +44,256 @@ fn valid_name(n: &str) -> bool {
         && !n.starts_with('-')
 }
 
-/// `cork projects add`: add a folder. Returns its name.
-pub fn add(home: &Path, folder: &Path, name: Option<&str>) -> Result<(String, bool), ClientError> {
-    if std::env::var_os("CORK_TASK").is_some_and(|v| !v.is_empty()) {
-        return Err(usage(
-            "an agent running a task cannot add projects; ask the person to run `cork projects add`",
-        ));
+/// A team this machine has started, from `<home>/teams/<project>.json`.
+#[derive(Debug, Clone)]
+pub struct Record {
+    pub project: String,
+    pub team: Option<String>,
+    pub folder: PathBuf,
+    /// Set while the team runs.
+    pub pid: Option<u32>,
+}
+
+impl Record {
+    pub fn running(&self) -> bool {
+        self.pid
+            .is_some_and(|p| unsafe { libc::kill(p as i32, 0) } == 0)
     }
-    let folder = std::fs::canonicalize(folder)
-        .map_err(|e| usage(format!("cannot use {}: {e}", folder.display())))?;
-    if !folder.is_dir() {
-        return Err(usage(format!("{} is not a folder", folder.display())));
+}
+
+/// Every team record on this machine, by project.
+pub fn records(home: &Path) -> BTreeMap<String, Record> {
+    let mut out = BTreeMap::new();
+    let Ok(rd) = std::fs::read_dir(home.join("teams")) else {
+        return out;
+    };
+    for e in rd.flatten() {
+        let path = e.path();
+        if path.extension().is_none_or(|x| x != "json") {
+            continue;
+        }
+        let Some(v) = std::fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        else {
+            continue;
+        };
+        let (Some(project), Some(folder)) = (v["project"].as_str(), v["folder"].as_str()) else {
+            continue;
+        };
+        out.insert(
+            project.to_string(),
+            Record {
+                project: project.to_string(),
+                team: v["team"].as_str().map(String::from),
+                folder: PathBuf::from(folder),
+                pid: v["pid"].as_u64().map(|p| p as u32),
+            },
+        );
     }
-    let home_dir = std::env::var_os("HOME").map(PathBuf::from);
-    let cork_home = std::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
-    if folder.parent().is_none()
-        || home_dir.as_deref().is_some_and(|h| folder == h)
-        || folder.starts_with(&cork_home)
-    {
-        return Err(usage(format!(
-            "{} cannot be a project: pick the project's own folder",
-            folder.display()
-        )));
+    out
+}
+
+/// A project folder, found from where you are.
+#[derive(Debug, Clone)]
+pub struct Here {
+    pub name: String,
+    pub root: PathBuf,
+}
+
+fn cwd() -> Option<PathBuf> {
+    std::env::current_dir()
+        .ok()
+        .and_then(|d| std::fs::canonicalize(d).ok())
+}
+
+/// The project you are in (24.8): the nearest folder, going up from `dir`,
+/// that has a `cork.toml` or had a team started in it. `None` outside any.
+pub fn known(home: &Path, dir: &Path) -> Result<Option<Here>, ClientError> {
+    let recs = records(home);
+    for d in dir.ancestors() {
+        if d.join(PROJECT_FILE).is_file() {
+            return Ok(Some(Here {
+                name: name_of(d)?,
+                root: d.to_path_buf(),
+            }));
+        }
+        if let Some(r) = recs.values().find(|r| r.folder == d) {
+            return Ok(Some(Here {
+                name: r.project.clone(),
+                root: d.to_path_buf(),
+            }));
+        }
     }
-    let name = match name {
-        Some(n) => n.to_string(),
-        None => slug(&folder.file_name().unwrap_or_default().to_string_lossy()),
+    Ok(None)
+}
+
+/// The project you are in, from the current folder.
+pub fn here(home: &Path) -> Result<Option<Here>, ClientError> {
+    match cwd() {
+        Some(d) => known(home, &d),
+        None => Ok(None),
+    }
+}
+
+/// Where `cork team up` makes a project (24.8): the known project you are
+/// in, else the top of the git repo you are in, else this folder.
+pub fn root_for_team(home: &Path) -> Result<Here, ClientError> {
+    let dir = cwd().ok_or_else(|| usage("cannot read the current folder"))?;
+    if let Some(h) = known(home, &dir)? {
+        return Ok(h);
+    }
+    let root = Command::new("git")
+        .arg("-C")
+        .arg(&dir)
+        .args(["rev-parse", "--show-toplevel"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
+        .and_then(|p| std::fs::canonicalize(p).ok())
+        .unwrap_or(dir);
+    Ok(Here {
+        name: name_of(&root)?,
+        root,
+    })
+}
+
+/// A project's name: `name =` in its `cork.toml`, else its folder's name.
+pub fn name_of(root: &Path) -> Result<String, ClientError> {
+    let from_file = match std::fs::read_to_string(root.join(PROJECT_FILE)) {
+        Ok(text) => {
+            let t: toml::Table = toml::from_str(&text)
+                .map_err(|e| usage(format!("{}: {e}", root.join(PROJECT_FILE).display())))?;
+            t.get("name").and_then(|v| v.as_str()).map(String::from)
+        }
+        Err(_) => None,
+    };
+    let name = match &from_file {
+        Some(n) => n.clone(),
+        None => slug(&root.file_name().unwrap_or_default().to_string_lossy()),
     };
     if !valid_name(&name) {
         return Err(usage(format!(
-            "project name `{name}` must be 1-32 of [a-z0-9_-]; pass --name"
+            "project name `{name}` (from {}) must be 1-32 of [a-z0-9_-]; set `name = \"...\"` in its cork.toml",
+            root.display()
         )));
     }
     if RESERVED_PROJECTS.contains(&name.as_str()) {
         return Err(usage(format!(
-            "`{name}` is reserved ({}); pass --name",
-            RESERVED_PROJECTS.join(", ")
+            "`{name}` cannot be a project's name ({} are reserved); set `name = \"...\"` in {}",
+            RESERVED_PROJECTS.join(", "),
+            root.join(PROJECT_FILE).display()
         )));
     }
-    let mut p = Projects::load(home)?;
-    if let Some((n, _)) = p.map.iter().find(|(_, f)| **f == folder) {
-        if *n == name || n.is_empty() {
-            return Ok((n.clone(), false));
-        }
+    Ok(name)
+}
+
+/// Refuse a second folder with a running team's name on this machine (24.8).
+pub fn check_same_name(home: &Path, h: &Here) -> Result<(), ClientError> {
+    if let Some(r) = records(home).get(&h.name)
+        && r.folder != h.root
+        && r.running()
+    {
         return Err(usage(format!(
-            "{} is already the project `{n}`",
-            folder.display()
+            "a team for `{}` is already running from another folder, {}; set `name = \"...\"` in {}",
+            h.name,
+            r.folder.display(),
+            h.root.join(PROJECT_FILE).display()
         )));
     }
-    if let Some(f) = p.map.get(&name) {
-        let free = (2..)
-            .map(|i| format!("{name}-{i}"))
-            .find(|n| !p.map.contains_key(n))
-            .unwrap();
-        return Err(usage(format!(
-            "the name `{name}` is taken by {}; pass --name, for example --name {free}",
-            f.display()
-        )));
-    }
-    p.map.insert(name.clone(), folder);
-    p.save(home)?;
-    Ok((name, true))
+    Ok(())
 }
 
-/// `cork projects remove`: forget a project. Its folder is not touched.
-pub fn remove(home: &Path, name: &str) -> Result<PathBuf, ClientError> {
-    let mut p = Projects::load(home)?;
-    match p.map.remove(name) {
-        Some(f) => {
-            p.save(home)?;
-            Ok(f)
-        }
-        None => Err(ClientError::new(
-            "not_found",
-            format!("no project `{name}`{}", hint(&p, name)),
-        )),
+/// A hash of this machine and a folder, for the board: never the path (24.8).
+pub fn folder_id(folder: &Path) -> String {
+    let machine = std::fs::read_to_string("/etc/machine-id")
+        .or_else(|_| std::fs::read_to_string("/var/lib/dbus/machine-id"))
+        .unwrap_or_else(|_| {
+            Command::new("hostname")
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+                .unwrap_or_default()
+        });
+    // FNV-1a, 64 bits: stable across builds, unlike std's hasher.
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in machine
+        .trim()
+        .bytes()
+        .chain([0])
+        .chain(folder.to_string_lossy().bytes())
+    {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
     }
+    format!("{h:016x}")
 }
 
-fn hint(p: &Projects, name: &str) -> String {
-    match p.closest(name) {
-        Some(c) => format!("; did you mean `{c}`?"),
-        None if p.map.is_empty() => "; add one with `cork projects add`".into(),
-        None => format!("; the projects are {}", p.names().join(", ")),
-    }
+/// The projects the board knows: any channel shaped like a project's.
+pub async fn board_projects(client: &Client) -> Vec<String> {
+    let Ok(v) = client.get("/channels").await else {
+        return vec![];
+    };
+    let Ok(c) = serde_json::from_value::<cork_api::ChannelsOut>(v) else {
+        return vec![];
+    };
+    let mut out: Vec<String> = c
+        .channels
+        .iter()
+        .filter_map(|c| project_of(&c.path).map(String::from))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
 }
 
-/// The channel a new task goes to (23.5). Inside a project's folder,
-/// `features` and `work` (and channels under them) are short for that
-/// project's. A channel shaped like `<p>/features` or `<p>/work` must name
-/// a project. Returns the channel, and whether it was filled in.
-pub fn resolve_channel(home: &Path, channel: &str) -> Result<(String, bool), ClientError> {
+fn closest<'a>(w: &str, names: &'a [String]) -> Option<&'a str> {
+    let (d, best) = names
+        .iter()
+        .map(|k| (cork_fleet::catalog::edit_distance(w, k), k.as_str()))
+        .min()?;
+    (d <= (w.chars().count() / 3).max(2)).then_some(best)
+}
+
+/// The channel a new task goes to (24.9). Inside a project, `features` and
+/// `work` (and channels under them) are short for that project's. A
+/// channel shaped like `<p>/features` or `<p>/work` must name a project the
+/// board or this machine knows. Returns the channel, and whether it was
+/// filled in.
+pub async fn resolve_channel(
+    home: &Path,
+    client: &Client,
+    channel: &str,
+) -> Result<(String, bool), ClientError> {
     let ch = channel.trim().trim_matches('/');
     let first = ch.split('/').next().unwrap_or("");
-    let p = Projects::load(home)?;
     if first == FEATURES || first == WORK {
-        let here = std::env::current_dir()
-            .ok()
-            .and_then(|d| std::fs::canonicalize(d).ok());
-        if let Some(name) = here.as_deref().and_then(|d| p.holding(d)) {
-            return Ok((format!("{name}/{ch}"), true));
+        if let Some(h) = here(home)? {
+            check_same_name(home, &h)?;
+            return Ok((format!("{}/{ch}", h.name), true));
         }
         return Ok((ch.to_string(), false));
     }
-    if let Some(name) = project_of(ch)
-        && !p.map.contains_key(name)
-    {
+    if let Some(name) = project_of(ch) {
+        let recs = records(home);
+        if recs.contains_key(name) || here(home)?.is_some_and(|h| h.name == name) {
+            return Ok((ch.to_string(), false));
+        }
+        let mut names = board_projects(client).await;
+        if names.iter().any(|n| n == name) {
+            return Ok((ch.to_string(), false));
+        }
+        names.extend(recs.into_keys());
+        names.sort();
+        names.dedup();
+        let hint = match closest(name, &names) {
+            Some(c) => format!("; did you mean `{c}`?"),
+            None if names.is_empty() => String::new(),
+            None => format!("; the projects are {}", names.join(", ")),
+        };
         return Err(usage(format!(
-            "`{ch}` is for project `{name}`, which is not a project here{}",
-            hint(&p, name)
+            "`{ch}` is for project `{name}`, which has no cards and no team{hint} \
+             Post its first card from inside its folder, or start its team there with `cork team up`."
         )));
     }
     Ok((ch.to_string(), false))
@@ -268,20 +308,32 @@ pub struct Place {
     pub cwd: PathBuf,
 }
 
-/// The project a task's channel is for, if any. `Err` is why the task must
-/// wait for a person (the wrapper blocks it with this text).
-pub fn project_for(home: &Path, channel: &str) -> Result<Option<(String, PathBuf)>, String> {
-    let p = Projects::load(home).map_err(|e| e.message.clone())?;
-    let first = channel.split('/').next().unwrap_or("");
-    if let Some(f) = p.map.get(first) {
-        return Ok(Some((first.to_string(), f.clone())));
+/// The folder a task's agent works from (24.7): the team's, when a team
+/// runs it (`folder`); by hand, the project you are in, if it is the
+/// task's. `Err` is why the task must wait for a person (the wrapper
+/// blocks it with this text). `None`: the task belongs to no project.
+pub fn project_for(
+    home: &Path,
+    channel: &str,
+    given: Option<(&str, &Path)>,
+) -> Result<Option<(String, PathBuf)>, String> {
+    let Some(name) = project_of(channel) else {
+        return Ok(None);
+    };
+    if let Some((p, f)) = given {
+        if p != name {
+            return Err(format!(
+                "this task is for project `{name}`, but the team that took it works on `{p}`"
+            ));
+        }
+        return Ok(Some((name.to_string(), f.to_path_buf())));
     }
-    match project_of(channel) {
-        Some(name) => Err(format!(
-            "`{name}` is not a project on this machine, so this task has no folder to work in. \
-             Add the folder with `cork projects add <folder> --name {name}`, then unblock this task."
+    match here(home).map_err(|e| e.message.clone())? {
+        Some(h) if h.name == name => Ok(Some((h.name, h.root))),
+        _ => Err(format!(
+            "this task is for project `{name}`, and it was run outside that project's folder. \
+             Run it from the folder, or start the project's team there with `cork team up`, then unblock this task."
         )),
-        None => Ok(None),
     }
 }
 
@@ -298,7 +350,7 @@ pub fn prepare(
     if !folder.is_dir() {
         return Err(format!(
             "the folder of project `{project}`, {}, is not there any more. \
-             Put it back, or `cork projects remove {project}` and add it again, then unblock this task.",
+             Put it back, or start the project's team in its new folder, then unblock this task.",
             folder.display()
         ));
     }
@@ -429,7 +481,6 @@ impl Drop for Lock {
 
 /// A task's copy, as `prune` finds it.
 pub struct Copy {
-    pub project: String,
     pub path: PathBuf,
     pub task: String,
     pub age: Duration,
@@ -460,7 +511,6 @@ pub fn copies(home: &Path) -> Vec<Copy> {
                 .and_then(|t| SystemTime::now().duration_since(t).ok())
                 .unwrap_or_default();
             out.push(Copy {
-                project: p.file_name().to_string_lossy().into_owned(),
                 path: c.path(),
                 task: task.to_string(),
                 age,
@@ -471,16 +521,38 @@ pub fn copies(home: &Path) -> Vec<Copy> {
 }
 
 /// Remove one copy. Its branch stays.
-pub fn remove_copy(projects: &Projects, c: &Copy) -> Result<(), String> {
-    if let Some(folder) = projects.map.get(&c.project)
-        && let Ok(top) = git_out(folder, &["rev-parse", "--show-toplevel"])
+pub fn remove_copy(c: &Copy) -> Result<(), String> {
+    // The copy knows its repo: `git worktree remove` from there.
+    if let Ok(common) = git_out(
+        &c.path,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    ) && let Some(top) = Path::new(&common).parent()
     {
         let path = c.path.to_string_lossy().into_owned();
-        if git(Path::new(&top), &["worktree", "remove", "--force", &path]).is_ok() {
+        if git(top, &["worktree", "remove", "--force", &path]).is_ok() {
             return Ok(());
         }
     }
     std::fs::remove_dir_all(&c.path).map_err(|e| e.to_string())
+}
+
+/// The folders `projects.toml` listed before 24, for moving to teams (24.13).
+pub fn old_projects(home: &Path) -> BTreeMap<String, PathBuf> {
+    let Ok(text) = std::fs::read_to_string(home.join("projects.toml")) else {
+        return BTreeMap::new();
+    };
+    let Ok(t) = toml::from_str::<toml::Table>(&text) else {
+        return BTreeMap::new();
+    };
+    let mut out = BTreeMap::new();
+    if let Some(toml::Value::Table(ps)) = t.get("project") {
+        for (n, v) in ps {
+            if let Some(f) = v.get("folder").and_then(|f| f.as_str()) {
+                out.insert(n.clone(), cork_fleet::team::expand(f, Path::new("/")));
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]

@@ -1,6 +1,8 @@
-# Worker fleets and keywords
+# Teams, fleets and keywords
 
-This is the user guide for HANDOFF sections 16 and 17. The spec says why; this page says how.
+This is the user guide for HANDOFF sections 16, 17 and 24. The spec says why; this page says how.
+
+A **team** (HANDOFF 24) is a named set of pools: a mix of models, defined once. You start a team inside a project's folder, and it only takes that project's cards and only works in copies of that folder. Under the hood a running team is a fleet (16): the same pools, supervisor and dispatch.
 
 Everything here is client side. The board stores and filters plain labels, as in Milestone 1, and knows nothing about models. Every fleet command works against an unmodified Milestone 1 daemon.
 
@@ -24,13 +26,13 @@ keywords = ["rust", "docs"]
 usage = "claude-json"   # optional: read cost and tokens from the command's output (HANDOFF 21.5)
 ```
 
-Cork looks for the catalog in this order:
+Cork looks for models in this order:
 
 1. `--models FILE`, or `CORK_MODELS`.
-2. The catalog named by the fleet config: `--config FILE`, `CORK_WORKERS`, `./workers.toml` in the current folder, or `~/.config/cork/workers.toml`.
-3. `./models.toml` in the current folder, then `~/.config/cork/models.toml` (or `.json`).
+2. The catalog named by a fleet file given with `--config FILE` or `CORK_WORKERS`.
+3. The files a folder can see (HANDOFF 24.4): the project's `cork.toml`, the files it includes, `~/.config/cork/teams.toml` and the files that includes, then `~/.config/cork/models.toml`. Any of them may hold `[model.*]`, `[keywords]` and `[aliases]`. A model comes from the first file that has it; keywords and aliases are merged, and one defined twice with different text is refused.
 
-`cork init` writes a starter `workers.toml` and `models.toml` in `~/.config/cork`, the one fleet for every project (`--here` for the current folder). `cork workers up` says which config it loaded, and warns when one in the current folder hides the one in `~/.config/cork`. Its dummy pool runs as soon as it is written; its Haiku, Sonnet and lead pools are there, commented out (HANDOFF 21.3).
+`cork init` writes `teams.toml` and `models.toml` in `~/.config/cork`. Its default team, `dummy`, runs free pretend workers as soon as it is written; `mixed` is a Sonnet lead with Sonnet and Haiku workers.
 
 Rules the catalog enforces:
 
@@ -51,18 +53,18 @@ cork tasks create work "Redesign storage" --needs rust,architecture,tier-3
 - An unknown word is refused (exit 2), naming the closest match: `unknown keyword 'typscript'; did you mean 'typescript'?`
 - An alias is stored as its keyword: `--needs ts` becomes `needs.typescript=yes`.
 
-A task with no `needs.*` labels can go to any pool. Labels written another way (raw `--label`, the API) are not checked; `workers match` and `workers status` report them as unmatched.
+A task with no `needs.*` labels can go to any pool. Labels written another way (raw `--label`, the API) are not checked; `team match` and `team status` report them as unmatched.
 
 ## Who can take a task
 
 ```bash
-cork workers keywords                 # the vocabulary, aliases, and which models cover each keyword
-cork workers match --needs rust       # before the task exists
-cork workers match <task-id>          # an existing task, against this machine's fleet
+cork team keywords                    # the vocabulary, aliases, and which models cover each keyword
+cork team match --needs rust          # before the task exists
+cork team match <task-id>             # an existing task, against this machine's fleet
 ```
 
 ```text
-$ cork workers match --needs rust
+$ cork team match --needs rust
 haiku: missing rust
 sonnet: covers
 opus: covers (costs 5x sonnet)
@@ -77,9 +79,9 @@ With a fleet config, `match` also judges each pool and names the one the fleet w
 - every `needs.*` keyword is in the pool's list or tiers, and none is unknown,
 - and, for an `exclusive = true` pool, the task asks for the pool's top tier.
 
-`cork workers match --channel work/api/tests --needs rust` asks the same question for a task that doesn't exist yet.
+`cork team match --channel work/api/tests --needs rust` asks the same question for a task that doesn't exist yet.
 
-Pools may overlap. Wildcards make that easy to do by accident, so `workers up`, `reload` and `status` list each pair of pools that share a channel on the board now, and say which one wins there: `general and tests overlap on work/api/tests; tests wins (cheaper)`. It is information, not an error.
+Pools may overlap. Wildcards make that easy to do by accident, so `team up`, `reload` and `status` list each pair of pools that share a channel on the board now, and say which one wins there: `general and tests overlap on work/api/tests; tests wins (cheaper)`. It is information, not an error.
 
 Among the pools that cover a task, the cheapest wins: by `cost` (a model without a cost comes after any with one), then tier, then pool name. `match` exits 3 when nothing covers the task.
 
@@ -91,47 +93,95 @@ Among the pools that cover a task, the cheapest wins: by `cost` (a model without
 cork wait work/ --label parent=$F --type TaskCompleted --type TaskFailed --type TaskBlocked --type LeaseExpired
 ```
 
-## Running a fleet
+## Teams
 
-`workers.toml` says which pools run on this machine. It comes from `--config FILE`, `CORK_WORKERS`, `./workers.toml` in the current folder, or `~/.config/cork/workers.toml`, in that order. A `.json` file in the same shape works too.
+`~/.config/cork/teams.toml` holds your teams. A team is `[team.<name>]`, and its pools are `[team.<name>.pool.<pool>]`:
 
 ```toml
-[fleet]
-name = "dev"               # in profile names and the control socket
-models = "models.toml"     # relative to this file
-max_workers = 12           # cap across all pools (default 16)
+default = "mixed"          # the team a folder gets when it names none
+max_workers = 10           # cap for this machine, across every running team
 
-[pool.fast]
-model = "haiku"
-select = "*/work/"         # channel selector, or a list: ["*/work/*/tests", "shop/work/"]
-count = 5                  # initial size
+[team.mixed]
+max_workers = 8            # cap for this team (default 16)
+
+[team.mixed.pool.lead]
+model = "opus"
+select = "features/"       # this project's features: only the lead takes them
+count = 1
+
+[team.mixed.pool.sonnet]
+model = "sonnet"           # select = "work/" is the default
+count = 2
 min = 0                    # bounds for scale and autoscale (max defaults to max_workers)
-max = 10
+max = 6
 lease = "10m"
 max_runtime = "2h"
 # command = [...]          # override the model's; {model} and {pool} are filled in
 # usage = "claude-json"    # override the model's usage parser
 # keywords = ["docs"]      # narrow what this pool takes
 # env = { KEY = "v" }      # added to the command's environment
-# cwd = "../repo"          # relative to this file; only for tasks with no project
-# from = "*"               # whose tasks: default the fleet's person, "*" for anyone
+# from = "*"               # whose tasks: default the team's person, "*" for anyone
 # exclusive = true         # only tasks that ask for this model's top tier
 
-[pool.fast.autoscale]      # optional
+[team.mixed.pool.haiku]
+model = "haiku"
+count = 4
+max = 10
+
+[team.mixed.pool.haiku.autoscale]   # optional
 target_ready_per_worker = 2
 idle_after = "5m"
 ```
 
-```bash
-cork workers up [--config FILE] [--detach]   # foreground by default; --detach logs to ~/.config/cork/workers/<fleet>.log
-cork workers status [--json]                 # pools, workers and their tasks, restarts, pauses, unmatched tasks
-cork workers scale fast +3                   # or -2, or 4; within min and max and max_workers
-cork workers drain fast                      # finish current tasks, then stop the pool's workers
-cork workers reload                          # re-read both files
-cork workers down [--now]                    # drain and stop; --now releases every task and stops
+- **Selects are read inside the project.** In a team running for `shop`, `"work/"` is `shop/work/` and `"**"` is everything under `shop/`. A team cannot name another project's channels, so it can never take their cards.
+- **Pools have no `cwd`.** Every task runs in its own copy of the team's folder.
+
+### Where teams come from
+
+One rule finds a team by name, and models too: **the project's `cork.toml` first, then the files it includes, then `~/.config/cork/teams.toml` and the files that includes. The first match wins.**
+
+```toml
+# ~/code/shop/cork.toml: optional, and worth committing with the project
+default = "shop-special"                  # this folder's team
+# name = "shop"                           # only to change the project's name from the folder's
+include = ["~/teams/frontend.toml"]       # more team files, from any folder
+
+[team.shop-special.pool.lead]
+model = "opus"
+select = "features/"
 ```
 
-The control commands find the fleet by `--fleet NAME`, else by the config's name, else by the only fleet running. They talk to `~/.config/cork/workers/<fleet>.sock` (mode `0600`), not to the board.
+`cork init --here` writes a starter `cork.toml`. The machine cap is only read from the home `teams.toml`; a project cannot raise it.
+
+### Running a team
+
+```bash
+cd ~/code/shop
+cork team up [name] [--detach]    # this folder's team; --detach logs to ~/.config/cork/teams/<project>.log
+cork team status [--json]         # pools, workers and their tasks, the machine cap, unmatched tasks
+cork team scale haiku +2          # or -2, or 4; within min and max and max_workers
+cork team drain haiku             # finish current tasks, then stop the pool's workers
+cork team reload                  # re-read the files (a running team does this by itself)
+cork team down [--now]            # drain and stop; --now releases every task and stops
+cork team list                    # the teams you can use, the file each comes from, who runs them
+```
+
+- **The project** is the nearest folder up from where you are with a `cork.toml`, or where a team was started; else the top of the git repo you are in; else this folder. Its name is the folder's (lowercase, `[a-z0-9_-]`), or `name =` in `cork.toml`.
+- **Edits apply by themselves.** A running team watches its files. Change a count, add a pool or change a model, and it applies the change as `reload` would: new workers start at once, and workers taken away finish their current task first.
+- **`scale` is a quick override.** It lasts until the team stops or that pool's lines change. `status` shows "file says 2, scaled by hand".
+- **One team per folder.** `cork team up` where the folder's team runs says so. `cork team up other` swaps: the old pools drain and the new ones start.
+- **From elsewhere**, the control commands take `--project NAME`. `cork team status` outside any project shows every team.
+- **Two folders with one name** on one machine are refused while the first one's team runs: set `name =` in the second folder's `cork.toml`.
+- An agent running a task cannot start, scale or stop a team.
+- `cork workers` still works for this release, as another name for `cork team`.
+
+### One cap for the whole machine
+
+`max_workers` at the top of `~/.config/cork/teams.toml` caps the workers running tasks across **every** team. A worker holds a slot (a locked file in `~/.config/cork/slots/`) while it runs a task; the lock goes when the process ends, even on `kill -9`. When the machine is full, a team waits for a slot rather than failing. A freed slot goes to a team below its pools' `min` first, then to the one that waited longest. Idle workers hold no slot.
+
+### Fleet files
+
+A fleet file of the 16.2 shape (`[fleet]` and `[pool.*]`) still runs as-is with `cork team up --config FILE`, for scripts and tests. Cork no longer finds `workers.toml` by itself: the first run of a newer `cork` turns `~/.config/cork/workers.toml` into a `default` team in `teams.toml`, and prints the `cork team up` line for each folder that `projects.toml` listed.
 
 ### How dispatch works
 
@@ -151,7 +201,7 @@ The supervisor handles each child's exit by its code:
 
 - **Crash loop:** 5 crashes in 60 s pause the pool. `status` shows the last error, and one message goes to `cork/fleet`. `scale` or `reload` resumes the pool.
 - **Scaling down:** idle workers stop at once. Busy workers are drained: they get no new task, so they finish and settle their current one, and nothing is released or failed.
-- **Reload:** a change of a pool's model, command, env, cwd, lease or max runtime drains the old workers and starts new ones. Tasks in progress finish on the model that started them. A config with an error is refused, and the running config stays.
+- **Reload:** a change of a pool's model, command, env, lease or max runtime drains the old workers and starts new ones. Tasks in progress finish on the model that started them. A config with an error is refused, and the running config stays.
 - **No orphans (Linux):** children get `SIGTERM` when the supervisor dies, so each wrapper releases its task and exits. The command under `tasks run` also gets `SIGTERM` if its wrapper dies. A first `SIGTERM` or Ctrl-C drains; a second stops every child now.
 - **Two fleets, one board:** fleets on one or many machines can share a board. The single writer gives each task one winner; the loser exits 7 and moves on.
 
@@ -181,22 +231,22 @@ Every write uses an idempotency key made from the old id, so running it again af
 
 ## Leading a feature
 
-A lead is one more pool, on the strongest model, selecting only features: every project's (`*/features/`), one project's (`shop/features/`), or the old top-level `features/`. Worker pools never select features, so only the lead takes them. Cork checks this: `workers up` and `reload` refuse a pool that could match any features channel unless its `select` names one (it is the lead) or excludes it. The error names the exclusion to add, such as `"!*/features/"` or `"!shop/features/"`:
+A lead is one more pool in the team, on the strongest model, selecting the project's features (`select = "features/"`). Worker pools never select features, so only the lead takes them. Cork checks this when a team loads: a pool that could match `features` is refused unless its `select` names it (it is the lead) or excludes it. The error names the exclusion to add:
 
 ```toml
-[pool.general]
+[team.mixed.pool.general]
 model = "sonnet"
-select = ["**", "!features/", "!*/features/"]   # everything except features
+select = ["**", "!features/"]   # everything in the project except features
 
-[pool.lead]
+[team.mixed.pool.lead]
 model = "opus"
-select = "*/features/"
+select = "features/"
 count = 1
 lease = "30m"
 # skill = "lead" is the default for the pool on features
 ```
 
-A `*` at the start of a pattern stands for a project, so `*/work/` is every project's work and never reaches the old `features/`. The lead creates its children in `$CORK_PROJECT/work`.
+The lead creates its children in `$CORK_PROJECT/work`.
 
 The lead runs its model's usual command, the same one workers run. Only the skill differs: `cork tasks run` hands each agent its pool's skill as `$CORK_SKILL`, and the command pastes it in with `--append-system-prompt "$(cat "$CORK_SKILL")"` (see Skills below).
 
@@ -225,4 +275,4 @@ command = ["sh", "-c", '''exec claude -p 'Follow the Cork skill in your system p
 
 For tools outside the fleet, the same text is at `cork skill <name>`, `http://localhost:<port>/skills/<name>`, and `http://localhost:<port>/llms.txt`. `cork skill install client` puts the client skill in `~/.claude/skills/`, so your everyday Claude Code knows how to hand a PRD to Cork.
 
-A config written before this reads `cork-skill.md` or `skills/cork-lead/SKILL.md` from a path. `cork workers up` warns about it: replace the path with `"$CORK_SKILL"`, or run `cork init --force`.
+A config written before this reads `cork-skill.md` or `skills/cork-lead/SKILL.md` from a path. `cork team up` warns about it: replace the path with `"$CORK_SKILL"`, or run `cork init --force`.

@@ -1,7 +1,6 @@
-//! Getting started on one machine (HANDOFF 21.6): `cork init`, the daemon
-//! in the background, `localhost` links, a fleet found in the current
-//! folder, and `usage` under a fleet, with one fleet in the home for every
-//! project (23). Only dummy `sh` commands run.
+//! Getting started on one machine (HANDOFF 21.6, 24): `cork init`, the
+//! daemon in the background, `localhost` links, a team started in a
+//! project's folder, and `usage` under a team. Only dummy `sh` commands run.
 
 mod common;
 
@@ -23,21 +22,26 @@ fn run_in(e: &Env, dir: &Path, args: &[&str]) -> std::process::Output {
     e.cmd().current_dir(dir).args(args).output().unwrap()
 }
 
-/// `cork workers up` in `dir`, with no flags.
+/// `cork team up` in `dir`, with no flags, once its team answers.
 fn up_in(e: &Env, dir: &Path) -> Child {
-    let log = std::fs::File::create(e.home().join("fleet.log")).unwrap();
-    e.cmd()
+    let log = std::fs::File::create(e.home().join("team.log")).unwrap();
+    let child = e
+        .cmd()
         .current_dir(dir)
-        .args(["workers", "up"])
+        .args(["team", "up"])
         .stdout(log.try_clone().unwrap())
         .stderr(log)
         .stdin(Stdio::null())
         .spawn()
-        .unwrap()
+        .unwrap();
+    until("the team to start", Duration::from_secs(20), || {
+        run_in(e, dir, &["team", "status"]).status.success()
+    });
+    child
 }
 
 fn down(e: &Env, mut fleet: Child) {
-    e.ok(&["workers", "down", "--now"]);
+    e.ok(&["team", "down", "--now"]);
     wait_exit(&mut fleet, Duration::from_secs(15));
 }
 
@@ -50,16 +54,18 @@ fn close(v: &Value, want: f64) -> bool {
 }
 
 #[test]
-fn init_then_workers_up_runs_the_dummy_pool_with_no_flags() {
+fn init_then_team_up_runs_the_dummy_team_with_no_flags() {
     let e = Env::new();
     let proj = tempfile::tempdir().unwrap();
     let elsewhere = tempfile::tempdir().unwrap();
-    let dir = proj.path();
+    let dir = proj.path().join("Hello");
+    std::fs::create_dir(&dir).unwrap();
+    let dir = dir.as_path();
 
-    // `cork init` writes the one fleet into the home, from any folder (23.3).
+    // `cork init` writes the teams into the home, from any folder (24.3).
     let o = run_in(&e, elsewhere.path(), &["init"]);
     assert_eq!(o.status.code(), Some(0), "{o:?}");
-    for f in ["workers.toml", "models.toml"] {
+    for f in ["teams.toml", "models.toml"] {
         assert!(e.home().join(f).is_file(), "{f} missing");
         assert!(!elsewhere.path().join(f).exists());
     }
@@ -69,26 +75,24 @@ fn init_then_workers_up_runs_the_dummy_pool_with_no_flags() {
     assert!(models.contains(r#"$(cat "$CORK_SKILL")"#));
 
     // It refuses to overwrite, names what is in the way, and writes nothing.
-    std::fs::write(e.home().join("workers.toml"), "mine").unwrap();
+    std::fs::write(e.home().join("teams.toml"), "mine").unwrap();
     let o = run_in(&e, elsewhere.path(), &["init"]);
     assert_eq!(o.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&o.stderr).contains("--force"));
     assert_eq!(
-        std::fs::read_to_string(e.home().join("workers.toml")).unwrap(),
+        std::fs::read_to_string(e.home().join("teams.toml")).unwrap(),
         "mine"
     );
     let o = run_in(&e, elsewhere.path(), &["init", "--force"]);
     assert_eq!(o.status.code(), Some(0), "{o:?}");
     assert_ne!(
-        std::fs::read_to_string(e.home().join("workers.toml")).unwrap(),
+        std::fs::read_to_string(e.home().join("teams.toml")).unwrap(),
         "mine"
     );
 
-    // Add the project, start the fleet from somewhere else, and post from
-    // inside the project's folder.
-    let o = run_in(&e, dir, &["projects", "add", "--name", "hello"]);
-    assert_eq!(o.status.code(), Some(0), "{o:?}");
-    let fleet = up_in(&e, elsewhere.path());
+    // Start the folder's team there, and post from inside the folder. The
+    // folder's name is the project's: nothing to register.
+    let fleet = up_in(&e, dir);
     let ids: Vec<String> = (1..=3)
         .map(|i| {
             let o = run_in(
@@ -124,15 +128,17 @@ fn init_here_writes_into_this_folder() {
     let here = tempfile::tempdir().unwrap();
     let o = run_in(&e, here.path(), &["init", "--here"]);
     assert_eq!(o.status.code(), Some(0), "{o:?}");
-    assert!(here.path().join("workers.toml").is_file());
-    assert!(!e.home().join("workers.toml").exists());
+    assert!(here.path().join("cork.toml").is_file());
+    assert!(!e.home().join("teams.toml").exists());
     // The old flag still works, and means the home.
     let elsewhere = tempfile::tempdir().unwrap();
     let o = run_in(&e, elsewhere.path(), &["init", "--global"]);
     assert_eq!(o.status.code(), Some(0), "{o:?}");
-    assert!(e.home().join("workers.toml").is_file());
-    // Found from any folder, through the home.
+    assert!(e.home().join("teams.toml").is_file());
+    // Found from any folder, through the home; `workers` is another name.
     let o = run_in(&e, elsewhere.path(), &["workers", "keywords"]);
+    assert_eq!(o.status.code(), Some(0), "{o:?}");
+    let o = run_in(&e, elsewhere.path(), &["team", "keywords"]);
     assert_eq!(o.status.code(), Some(0), "{o:?}");
     assert!(String::from_utf8_lossy(&o.stdout).contains("general"));
 }
@@ -175,39 +181,38 @@ fn serve_detach_status_and_stop() {
 const CLAUDE_JSON: &str = r#"{"type":"result","subtype":"success","is_error":false,"result":"made hello.txt","num_turns":3,"total_cost_usd":0.012,"usage":{"input_tokens":900,"output_tokens":80},"modelUsage":{"claude-haiku-4-5":{"inputTokens":900,"outputTokens":80,"costUSD":0.012}}}"#;
 
 #[test]
-fn a_fleet_model_with_usage_reports_claude_cost() {
+fn a_team_model_with_usage_reports_claude_cost() {
     let e = Env::new();
     let proj = tempfile::tempdir().unwrap();
-    let dir = proj.path();
+    let dir = proj.path().join("usage");
+    std::fs::create_dir(&dir).unwrap();
+    let dir = dir.as_path();
     std::fs::write(dir.join("claude.json"), CLAUDE_JSON).unwrap();
+    // The project keeps its own team and model in its cork.toml (24.4).
     std::fs::write(
-        dir.join("models.toml"),
+        dir.join("cork.toml"),
         r#"
+default = "usage"
+
 [model.fake-claude]
 command = ["cat", "claude.json"]
 usage = "claude-json"
-"#,
-    )
-    .unwrap();
-    std::fs::write(
-        dir.join("workers.toml"),
-        r#"
-[fleet]
-name = "usage"
-models = "models.toml"
 
-[pool.claude]
+[team.usage.pool.claude]
 model = "fake-claude"
-select = "work/"
-cwd = "."
 "#,
     )
     .unwrap();
     let fleet = up_in(&e, dir);
-    let id = e.json(&["tasks", "create", "work", "Add hello.txt"])["task"]["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let o = run_in(
+        &e,
+        dir,
+        &["--json", "tasks", "create", "work", "Add hello.txt"],
+    );
+    assert_eq!(o.status.code(), Some(0), "{o:?}");
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["task"]["channel"], "usage/work");
+    let id = v["task"]["id"].as_str().unwrap().to_string();
     e.wait_state(&id, "completed", Duration::from_secs(30));
     let shown = e.json(&["tasks", "show", &id]);
     assert_eq!(shown["task"]["result"], "made hello.txt", "{shown}");
@@ -218,11 +223,11 @@ cwd = "."
 
     // An unknown parser is refused when the file is loaded.
     std::fs::write(
-        dir.join("models.toml"),
+        dir.join("cork.toml"),
         "[model.x]\ncommand = [\"true\"]\nusage = \"gpt-json\"\n",
     )
     .unwrap();
-    let o = run_in(&e, dir, &["workers", "keywords"]);
+    let o = run_in(&e, dir, &["team", "keywords"]);
     assert_eq!(o.status.code(), Some(2));
     assert!(
         String::from_utf8_lossy(&o.stderr)
