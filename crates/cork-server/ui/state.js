@@ -8,6 +8,7 @@ export function empty() {
     tasks: new Map(), // id -> task
     workers: new Map(), // profile -> { profile, pool, model, seen_at }
     fleets: new Map(), // fleet name -> { up, at, pools: [{ name, model, workers, paused }] }
+    projects: [], // project names, from the latest post to cork/projects (23)
     titles: new Map(), // thread id -> first line of its root message
     recent: [], // the last few events, newest last, for the event strip
   };
@@ -204,6 +205,11 @@ function message(s, e) {
   const tid = m.thread_id || e.thread_id;
   if ((m.labels || labels(e))['fleet.roster'] && m.data?.fleet) {
     roster(s, m.data, e.at);
+    return;
+  }
+  // `cork projects add` and `remove` post the names; the latest list wins.
+  if ((m.labels || labels(e))['projects.roster'] && Array.isArray(m.data?.projects)) {
+    s.projects = m.data.projects.map(String);
     return;
   }
   // The root message of a task's thread is its title.

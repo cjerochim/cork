@@ -41,7 +41,34 @@ function wanted(s, t, view) {
   if (!t.created_position) return false; // a thread, not a task
   if (view.pool && poolOf(s, t) !== view.pool) return false;
   if (view.channel && t.channel !== view.channel) return false;
+  if (view.project && projectOf(s, t.channel) !== view.project) return false;
   return true;
+}
+
+// Projects (HANDOFF 23): the first part of a channel. A channel is a
+// project's when its project is on the list, or when it is shaped like one
+// (`<project>/features…`, `<project>/work…`).
+const RESERVED = ['cork', 'features', 'work'];
+export function projectOf(s, channel) {
+  const [first, second] = String(channel || '').split('/');
+  if (!first || RESERVED.includes(first)) return null;
+  if (s.projects.includes(first) || second === 'features' || second === 'work') return first;
+  return null;
+}
+
+// Each project with its open tasks and how many need a person, by name.
+export function projects(s) {
+  const out = new Map(s.projects.map((n) => [n, { name: n, open: 0, blocked: 0 }]));
+  for (const t of s.tasks.values()) {
+    if (!t.created_position) continue;
+    const p = projectOf(s, t.channel);
+    if (!p) continue;
+    if (!out.has(p)) out.set(p, { name: p, open: 0, blocked: 0 });
+    const x = out.get(p);
+    if (!['completed', 'failed', 'canceled'].includes(t.state)) x.open++;
+    if (t.state === 'blocked') x.blocked++;
+  }
+  return [...out.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
 // The columns with their cards, ready to draw.
@@ -130,6 +157,7 @@ export function timeline(s, view = {}) {
   const lanes = new Map();
   for (const t of s.tasks.values()) {
     if (!t.created_position || (view.channel && t.channel !== view.channel)) continue;
+    if (view.project && projectOf(s, t.channel) !== view.project) continue;
     for (const r of t.runs) {
       const stop = r.end ?? now;
       const waitStop = r.outcome === 'blocked' ? r.wait_end ?? now : stop;
@@ -260,9 +288,12 @@ export function pools(s) {
   return [...out.values()].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
 }
 
-export function channels(s) {
+// The channels with tasks, inside the chosen project when there is one.
+export function channels(s, project = null) {
   const set = new Set();
-  for (const t of s.tasks.values()) if (t.created_position) set.add(t.channel);
+  for (const t of s.tasks.values()) {
+    if (t.created_position && (!project || projectOf(s, t.channel) === project)) set.add(t.channel);
+  }
   return [...set].sort();
 }
 
@@ -299,6 +330,9 @@ export function sentence(s, e) {
     const t = s.tasks.get(m.thread_id || e.thread_id);
     const where = t ? t.title : m.channel || e.channel;
     if ((m.labels || {}).usage === 'attempt') return { who, text: `reported usage on ${where}` };
+    if ((m.labels || {})['projects.roster'] && Array.isArray(m.data?.projects)) {
+      return { who, text: m.data.projects.length ? `set the projects: ${m.data.projects.join(', ')}` : 'removed the last project' };
+    }
     const r = (m.labels || {})['fleet.roster'] && m.data;
     if (r?.fleet) return { who: `fleet ${r.fleet}`, text: r.up ? `is up with ${(r.pools || []).map((p) => p.name).join(', ')}` : 'stopped' };
     return { who, text: m.id === m.thread_id ? `posted in ${m.channel}` : `replied on ${where}` };
