@@ -1,0 +1,81 @@
+# release-plz: versions, the changelog and the release tag (docs/releasing.md, section 4).
+#
+# On every push to main, release-plz opens or updates one "Release vX.Y.Z" pull
+# request. Merging that pull request creates the tag, and the tag starts dist
+# (.github/workflows/release.yml), which builds the binaries and the GitHub release.
+
+[workspace]
+# Read the last release from git tags, not from crates.io. Turn this off and
+# `publish` on when crates.io is added (docs/releasing.md, section 6.2).
+git_only = true
+publish = false
+# dist makes the GitHub release, with the binaries attached.
+git_release_enable = false
+# One tag, vX.Y.Z, for the whole workspace. Every crate reads its last release
+# from it, but only cork-cli (below) creates it.
+git_tag_name = "v{{ version }}"
+git_tag_enable = false
+# One changelog, at the root, written by cork-cli (below).
+changelog_update = false
+# Release only when the release pull request is merged, never on a plain push.
+release_always = false
+# Before 1.0, `feat` bumps the minor version and `fix` the patch (section 1).
+features_always_increment_minor = true
+# Only `feat` and `fix` commits (and breaking changes) start a release PR.
+release_commits = "^(feat|fix)(\\(.*\\))?!?:"
+pr_name = "chore: release v{{ version }}"
+pr_labels = ["release"]
+
+# The one crate that owns the tag `vX.Y.Z` and the root CHANGELOG.md.
+[[package]]
+name = "cork-cli"
+git_tag_enable = true
+changelog_update = true
+changelog_path = "./CHANGELOG.md"
+changelog_include = [
+  "cork-core",
+  "cork-api",
+  "cork-store",
+  "cork-store-sqlite",
+  "cork-server",
+  "cork-client",
+  "cork-stats",
+  "cork-fleet",
+]
+
+# Test tool only. Never versioned on its own, tagged or published.
+[[package]]
+name = "cork-stress"
+release = false
+
+[changelog]
+# Keep a Changelog groups, from the commit prefixes in docs/releasing.md section 3.
+commit_parsers = [
+  { message = "^[a-z]+(\\(.*\\))?!:", group = "Changed" },
+  { message = "^feat", group = "Added" },
+  { message = "^fix", group = "Fixed" },
+  { message = "^perf", group = "Changed" },
+  { message = "^revert", group = "Removed" },
+  { message = ".*", skip = true },
+]
+protect_breaking_commits = true
+# release-plz's default Keep a Changelog section, with one change: the first
+# release (no earlier version) lists no generated lines, because its notes are
+# the hand-written ones already under [Unreleased] in CHANGELOG.md.
+body = """
+## [{{ version }}]{%- if release_link -%}({{ release_link }}){% endif %} - {{ timestamp | date(format="%Y-%m-%d") }}
+{% if previous.version -%}
+{% for group, commits in commits | group_by(attribute="group") %}
+### {{ group | upper_first }}
+
+{% for commit in commits %}
+{%- if commit.scope -%}
+- *({{commit.scope}})* {% if commit.breaking %}[**breaking**] {% endif %}{{ commit.message }}{%- if commit.links %} ({% for link in commit.links %}[{{link.text}}]({{link.href}}) {% endfor -%}){% endif %}
+{% else -%}
+- {% if commit.breaking %}[**breaking**] {% endif %}{{ commit.message }}
+{% endif -%}
+{% endfor -%}
+{% endfor %}
+{%- endif %}
+
+"""

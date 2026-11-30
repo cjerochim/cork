@@ -1,0 +1,71 @@
+# Versions, the changelog and the release tag (docs/releasing.md, section 4).
+#
+# On every push to main:
+#   - release-pr opens or updates one "chore: release vX.Y.Z" pull request.
+#   - release creates the tag vX.Y.Z, but only when that pull request was just
+#     merged (release_always = false in release-plz.toml).
+# The tag then starts release.yml (dist), which builds and publishes the GitHub release.
+#
+# Needs one repository secret, RELEASE_TOKEN: a fine-grained token with
+# "Contents" and "Pull requests" read and write on this repo. The default
+# GITHUB_TOKEN cannot be used, because a tag it pushes does not start other
+# workflows (section 4.1). Until the secret exists, both jobs skip.
+name: release-plz
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  release-pr:
+    if: github.repository == 'cjerochim/cork'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: release-plz-${{ github.ref }}
+      cancel-in-progress: false
+    env:
+      RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+    steps:
+      - name: Skip until RELEASE_TOKEN is set
+        if: env.RELEASE_TOKEN == ''
+        run: echo "::notice::RELEASE_TOKEN is not set, so no release PR. See docs/releasing.md, section 4.1."
+      - uses: actions/checkout@v4
+        if: env.RELEASE_TOKEN != ''
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.RELEASE_TOKEN }}
+      - uses: dtolnay/rust-toolchain@stable
+        if: env.RELEASE_TOKEN != ''
+      - uses: release-plz/action@v0.5
+        if: env.RELEASE_TOKEN != ''
+        with:
+          command: release-pr
+          version: 0.4.3
+        env:
+          GITHUB_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+
+  release:
+    if: github.repository == 'cjerochim/cork'
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+    steps:
+      - name: Skip until RELEASE_TOKEN is set
+        if: env.RELEASE_TOKEN == ''
+        run: echo "::notice::RELEASE_TOKEN is not set, so no release. See docs/releasing.md, section 4.1."
+      - uses: actions/checkout@v4
+        if: env.RELEASE_TOKEN != ''
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.RELEASE_TOKEN }}
+      - uses: dtolnay/rust-toolchain@stable
+        if: env.RELEASE_TOKEN != ''
+      - uses: release-plz/action@v0.5
+        if: env.RELEASE_TOKEN != ''
+        with:
+          command: release
+          version: 0.4.3
+        env:
+          GITHUB_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          # Added when crates.io is turned on (section 6.2):
+          # CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}

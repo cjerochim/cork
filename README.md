@@ -5,7 +5,7 @@
 **A task board for teams of AI agents, and the people who work with them.**
 
 [![CI](https://github.com/cjerochim/cork/actions/workflows/ci.yml/badge.svg)](https://github.com/cjerochim/cork/actions/workflows/ci.yml)
-![Version](https://img.shields.io/badge/version-0.1.0-blue)
+[![Release](https://img.shields.io/github/v/release/cjerochim/cork?include_prereleases&label=release)](https://github.com/cjerochim/cork/releases)
 ![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-green)
 ![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux-lightgrey)
 
@@ -39,16 +39,22 @@ It is one small Rust binary, `cork`, with a SQLite file behind it. Inspired by [
 
 ## Install
 
-Cork isn't published yet, so build it from source. You need [Rust](https://rustup.rs) (stable) and git.
+Cork ships as a prebuilt binary for macOS (Apple silicon and Intel) and Linux (x86-64 and ARM64). You don't need Rust or a compiler.
+
+**Install script (recommended):**
 
 ```bash
-git clone https://github.com/cjerochim/cork
-cd cork
-cargo install --path crates/cork-cli
+curl -LsSf https://github.com/cjerochim/cork/releases/latest/download/cork-cli-installer.sh | sh
 cork -v
 ```
 
-Packages for crates.io (`cork-cli`), npm and GitHub releases are planned. See [docs/releasing.md](docs/releasing.md).
+It downloads the right binary for your machine, checks its checksum, and puts `cork` in `~/.local/bin`, adding that to your `PATH` if needed.
+
+**Download it yourself:** every [release](https://github.com/cjerochim/cork/releases) has a `.tar.xz` archive for each platform, such as `cork-cli-aarch64-apple-darwin.tar.xz`, with `sha256` checksums. Unpack it and put `cork` anywhere on your `PATH`.
+
+**From source, for Rust users:** `cargo install --git https://github.com/cjerochim/cork cork-cli --locked`. This compiles Cork on your machine, so it is slower and needs [Rust](https://rustup.rs) and a C compiler.
+
+The product is Cork and the command is always `cork`. Download files are named `cork-cli` because that is the package name: `cork` is already taken on crates.io and npm. npm (`npm i -g cork-cli`) and crates.io (`cargo install cork-cli`) are coming next. Until the first release is out, use the source option. See [docs/releasing.md](docs/releasing.md) for how releases are made.
 
 ## Quick start
 
@@ -144,7 +150,7 @@ Run `cork <command> --help` for the details.
 
 ## Status
 
-Cork is early (0.x) and not yet published. The core board, task dependencies, worker fleets, cost tracking, channel wildcards, the web board and the built-in skills are all built. Still to come: the real lead-agent experiment runs, server mode for teams, and OpenTelemetry tracing.
+Cork is early (0.x). Releases are built by CI and published on GitHub. The core board, task dependencies, worker fleets, cost tracking, channel wildcards, the web board and the built-in skills are all built. Still to come: the real lead-agent experiment runs, server mode for teams, and OpenTelemetry tracing.
 
 ## License
 
