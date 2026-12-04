@@ -524,6 +524,39 @@ fn leading_a_channel_is_a_claim() {
     );
 }
 
+/// Working is leading: posting tasks or answering makes you lead, unless
+/// someone else does; a worker inside a task never takes the lead.
+#[test]
+fn posting_work_makes_you_lead() {
+    let e = Env::new();
+    let lead = |e: &Env| -> Value {
+        e.json(&["channel", "list"])["leads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["channel"] == "shop/work")
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    let t = e.post(&["--as", "claude", "task", "create", "shop/work", "plan it"]);
+    assert_eq!(lead(&e)["holder"]["profile"], "claude");
+    // Someone else posting leaves the lead where it is.
+    e.post(&["--as", "codex", "task", "create", "shop/work/api", "x"]);
+    assert_eq!(lead(&e)["holder"]["profile"], "claude");
+    // A worker posting from inside its task does not lead.
+    e.ok(&["--as", "claude", "channel", "release", "shop/work"]);
+    let c = e.json(&["--as", "w", "task", "claim", &t]);
+    assert_eq!(c["task"]["state"], "claimed", "{c}");
+    let mut sub = e.cmd();
+    sub.args(["--as", "w", "task", "create", "shop/work", "a sub-task"]);
+    assert!(sub.output().unwrap().status.success());
+    assert!(lead(&e).is_null(), "{}", lead(&e));
+    // Answering a question is leading too.
+    e.ok(&["--as", "w", "task", "block", &t, "which colour?"]);
+    e.ok(&["--as", "chris-thread", "task", "unblock", &t, "blue"]);
+    assert_eq!(lead(&e)["holder"]["profile"], "chris-thread");
+}
+
 /// 26.4: `channel watch` tells the story and exits when someone is needed:
 /// 2 for a question, 1 for a failure, 0 when all is done, 124 on timeout.
 /// Running the line it prints carries on past what it already reported.

@@ -844,18 +844,33 @@ impl<S: Store> Board<S> {
         R: Serialize,
         F: FnOnce(&mut dyn WriteTx, &mut Batch) -> Result<R> + Send + 'static,
     {
+        Ok(self.write_idem_new(caller, idem, f).await?.0)
+    }
+
+    /// As [`Self::write_idem`], and whether this was new work rather than
+    /// the answer to a request already made.
+    async fn write_idem_new<R, F>(
+        &self,
+        caller: &Caller,
+        idem: Option<Idem>,
+        f: F,
+    ) -> Result<(serde_json::Value, bool)>
+    where
+        R: Serialize,
+        F: FnOnce(&mut dyn WriteTx, &mut Batch) -> Result<R> + Send + 'static,
+    {
         let person = caller.actor.person.clone();
         let metrics = self.metrics.clone();
         self.write(move |tx, b| {
             if let Some(v) = idem_check(tx, &person, idem.as_ref())? {
                 metrics.idempotency_hits.fetch_add(1, Ordering::Relaxed);
-                return Ok(v);
+                return Ok((v, false));
             }
             let v = serde_json::to_value(f(tx, b)?).map_err(json_err)?;
             if let Some(idem) = &idem {
                 b.remember(&person, idem, v.clone());
             }
-            Ok(v)
+            Ok((v, true))
         })
         .await
     }
@@ -919,8 +934,14 @@ impl<S: Store> Board<S> {
         req: CreateTaskReq,
     ) -> Result<serde_json::Value> {
         let actor = caller.actor.clone();
-        self.write_idem(caller, idem, move |tx, b| create_in(tx, b, &actor, req))
-            .await
+        let channel = req.channel.clone();
+        let (out, new) = self
+            .write_idem_new(caller, idem, move |tx, b| create_in(tx, b, &actor, req))
+            .await?;
+        if new {
+            self.lead_by_working(caller, &[channel]).await;
+        }
+        Ok(out)
     }
 
     /// `POST /tasks/plan`: many tasks and how they relate, in one commit
@@ -933,51 +954,61 @@ impl<S: Store> Board<S> {
     ) -> Result<serde_json::Value> {
         let actor = caller.actor.clone();
         let order = plan_order(&req)?;
-        self.write_idem(caller, idem, move |tx, b| {
-            let mut ids: HashMap<String, String> = HashMap::new();
-            let mut out: Vec<Option<PlannedTask>> = vec![None; req.tasks.len()];
-            let mut tasks: Vec<Option<PlanTask>> = req.tasks.into_iter().map(Some).collect();
-            for i in order {
-                let t = tasks[i].take().expect("each task is created once");
-                let depends_on = t
-                    .after
-                    .iter()
-                    .map(|a| ids.get(a).cloned().unwrap_or_else(|| a.clone()))
-                    .collect();
-                let channel = t.channel.or_else(|| req.channel.clone()).ok_or_else(|| {
-                    BoardError::invalid(format!("plan task `{}` has no channel", t.key))
-                })?;
-                let created = create_in(
-                    tx,
-                    b,
-                    &actor,
-                    CreateTaskReq {
-                        channel,
-                        text: t.text,
-                        labels: t.labels,
-                        data: t.data,
-                        lease_ms: t.lease_ms,
-                        max_attempts: t.max_attempts,
-                        assignee: t.assignee,
-                        depends_on,
-                        replaces: None,
-                    },
-                )
-                .map_err(|e| {
-                    BoardError::new(e.code, format!("plan task `{}`: {}", t.key, e.message))
-                })?;
-                ids.insert(t.key.clone(), created.task.id.clone());
-                out[i] = Some(PlannedTask {
-                    key: t.key,
-                    task: created,
-                });
-            }
-            Ok(PlanOut {
-                tasks: out.into_iter().flatten().collect(),
-                now: b.now,
+        let channels: Vec<String> = req
+            .tasks
+            .iter()
+            .filter_map(|t| t.channel.clone().or_else(|| req.channel.clone()))
+            .collect();
+        let (out, new) = self
+            .write_idem_new(caller, idem, move |tx, b| {
+                let mut ids: HashMap<String, String> = HashMap::new();
+                let mut out: Vec<Option<PlannedTask>> = vec![None; req.tasks.len()];
+                let mut tasks: Vec<Option<PlanTask>> = req.tasks.into_iter().map(Some).collect();
+                for i in order {
+                    let t = tasks[i].take().expect("each task is created once");
+                    let depends_on = t
+                        .after
+                        .iter()
+                        .map(|a| ids.get(a).cloned().unwrap_or_else(|| a.clone()))
+                        .collect();
+                    let channel = t.channel.or_else(|| req.channel.clone()).ok_or_else(|| {
+                        BoardError::invalid(format!("plan task `{}` has no channel", t.key))
+                    })?;
+                    let created = create_in(
+                        tx,
+                        b,
+                        &actor,
+                        CreateTaskReq {
+                            channel,
+                            text: t.text,
+                            labels: t.labels,
+                            data: t.data,
+                            lease_ms: t.lease_ms,
+                            max_attempts: t.max_attempts,
+                            assignee: t.assignee,
+                            depends_on,
+                            replaces: None,
+                        },
+                    )
+                    .map_err(|e| {
+                        BoardError::new(e.code, format!("plan task `{}`: {}", t.key, e.message))
+                    })?;
+                    ids.insert(t.key.clone(), created.task.id.clone());
+                    out[i] = Some(PlannedTask {
+                        key: t.key,
+                        task: created,
+                    });
+                }
+                Ok(PlanOut {
+                    tasks: out.into_iter().flatten().collect(),
+                    now: b.now,
+                })
             })
-        })
-        .await
+            .await?;
+        if new {
+            self.lead_by_working(caller, &channels).await;
+        }
+        Ok(out)
     }
 
     /// `POST /tasks/claim`: a named task, or the oldest ready one, optionally
@@ -1119,38 +1150,48 @@ impl<S: Store> Board<S> {
         req: SettleReq,
     ) -> Result<serde_json::Value> {
         let actor = caller.actor.clone();
-        self.write_idem(caller, idem, move |tx, b| {
-            let task = b.load(tx, &task_id)?;
-            let now = b.now;
-            let c = req.claim_id.as_str();
-            let d: Decision = match op {
-                Settle::Renew => task.renew(now, c)?,
-                Settle::Complete => task.complete(now, c, req.result)?,
-                Settle::Fail => task.fail(now, c, req.reason.unwrap_or_default())?,
-                Settle::Release => task.release(now, c)?,
-                Settle::Block => task.block(now, c, req.question.unwrap_or_default())?,
-                Settle::Unblock => task.unblock(now, &actor, req.note)?,
-                Settle::Cancel => task.cancel(now, &actor, req.reason)?,
-                Settle::Reopen => {
-                    let open = deps::open_dependencies(&mut b.look(tx), &task.depends_on)?;
-                    task.reopen(now, &actor, open)?
+        let (out, new) = self
+            .write_idem_new(caller, idem, move |tx, b| {
+                let task = b.load(tx, &task_id)?;
+                let now = b.now;
+                let c = req.claim_id.as_str();
+                let d: Decision = match op {
+                    Settle::Renew => task.renew(now, c)?,
+                    Settle::Complete => task.complete(now, c, req.result)?,
+                    Settle::Fail => task.fail(now, c, req.reason.unwrap_or_default())?,
+                    Settle::Release => task.release(now, c)?,
+                    Settle::Block => task.block(now, c, req.question.unwrap_or_default())?,
+                    Settle::Unblock => task.unblock(now, &actor, req.note)?,
+                    Settle::Cancel => task.cancel(now, &actor, req.reason)?,
+                    Settle::Reopen => {
+                        let open = deps::open_dependencies(&mut b.look(tx), &task.depends_on)?;
+                        task.reopen(now, &actor, open)?
+                    }
+                };
+                if d.replayed {
+                    return Ok(SettleOut {
+                        task: task.at(now),
+                        replayed: true,
+                        now,
+                    });
                 }
-            };
-            if d.replayed {
-                return Ok(SettleOut {
-                    task: task.at(now),
-                    replayed: true,
+                let after = b.task(Some(&task), &d.events, &actor)?;
+                Ok(SettleOut {
+                    task: after,
+                    replayed: false,
                     now,
-                });
-            }
-            let after = b.task(Some(&task), &d.events, &actor)?;
-            Ok(SettleOut {
-                task: after,
-                replayed: false,
-                now,
+                })
             })
-        })
-        .await
+            .await?;
+        // Answering a question is leading's work too.
+        if new
+            && matches!(op, Settle::Unblock)
+            && out["replayed"] != true
+            && let Some(ch) = out.pointer("/task/channel").and_then(|c| c.as_str())
+        {
+            self.lead_by_working(caller, &[ch.to_string()]).await;
+        }
+        Ok(out)
     }
 
     // ---------- the lease timer and restart grace ----------
@@ -1278,6 +1319,45 @@ impl<S: Store> Board<S> {
             leads.apply(e, at);
         }
         Ok(evs)
+    }
+
+    /// Working is leading (25, 26.4): posting tasks or answering a question
+    /// makes the caller lead those channels, or renews the lead they hold,
+    /// unless someone else leads. A worker doing a task posts as part of
+    /// that task and never takes the lead. Best effort: the work is already
+    /// recorded, so a failure here only leaves the lead as it was.
+    async fn lead_by_working(&self, caller: &Caller, channels: &[String]) {
+        if channels.is_empty() || self.holds_a_task(&caller.actor).await {
+            return;
+        }
+        let who = caller.actor.clone();
+        let mut seen: Vec<&String> = channels.iter().collect();
+        seen.sort();
+        seen.dedup();
+        for ch in seen {
+            let r = self
+                .lead_write(caller, |l, now| l.by_working(ch, &who, now))
+                .await;
+            if let Err(e) = r {
+                tracing::warn!("lead for {ch} not updated: {}", e.message);
+            }
+        }
+    }
+
+    /// True if `who` holds a live claim on some task: a worker at work.
+    async fn holds_a_task(&self, who: &Actor) -> bool {
+        let now = self.now();
+        for id in self.store.claimed_tasks().await.unwrap_or_default() {
+            if let Ok(Some(t)) = self.store.get_task(&id).await
+                && t.task
+                    .claim
+                    .as_ref()
+                    .is_some_and(|c| &c.holder == who && c.expires_at > now)
+            {
+                return true;
+            }
+        }
+        false
     }
 
     /// The caller leads `channel` from now (26.4). `take` takes over a live

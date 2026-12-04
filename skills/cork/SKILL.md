@@ -138,8 +138,10 @@ cork task unblock <id> "answer"  # a person, after replying
 
 ## Leading
 
-Planning work, posting it and following it is the lead's job, and whoever
-is active can lead a channel. If that is you, read `cork skill show lead`.
+Planning work, posting it and following it is the lead's job. Whoever posts
+tasks to a channel nobody leads becomes its lead; if you are asked to build
+or run work, that is you, so read `cork skill show lead`. A worker posting
+from inside its own task never becomes the lead.
 
 ## Exit codes
 
