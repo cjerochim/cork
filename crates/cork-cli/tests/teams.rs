@@ -351,7 +351,7 @@ fn teams_are_picked_by_name_project_first_and_edits_apply_while_running() {
 }
 
 #[test]
-fn same_names_and_unknown_projects_are_refused() {
+fn same_names_are_refused_and_a_short_name_needs_a_project() {
     let e = Env::new();
     home(
         &e,
@@ -379,15 +379,22 @@ fn same_names_and_unknown_projects_are_refused() {
     let c = create_in(&e, &y, "work", "y's");
     assert_eq!(c["channel"], "app-y/work");
 
-    // A project-shaped channel nobody uses is refused, with a suggestion.
+    // Outside a project, the short `work` is refused, naming the projects
+    // the board knows; a channel named in full is fine from anywhere (26.3).
     let elsewhere = tempfile::tempdir().unwrap();
-    let o = run_in(&e, elsewhere.path(), &["task", "create", "ap/work", "x"]);
+    let o = run_in(&e, elsewhere.path(), &["task", "create", "work", "x"]);
     assert_eq!(o.status.code(), Some(2), "{o:?}");
-    assert!(
-        String::from_utf8_lossy(&o.stderr).contains("did you mean `app`?"),
-        "{o:?}"
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("not in a project's folder"), "{err}");
+    assert!(err.contains("`app`"), "{err}");
+    create_in(&e, elsewhere.path(), "app/work", "named in full");
+    // A project with no team yet is fine too: its work waits for one.
+    create_in(
+        &e,
+        elsewhere.path(),
+        "later/work",
+        "for a team not started yet",
     );
-    create_in(&e, elsewhere.path(), "app/work", "known: its team ran here");
     down(&e, "app", team);
 }
 
@@ -458,7 +465,8 @@ fn one_cap_holds_across_every_team() {
 }
 
 /// 26.5: a task's copy starts with the work of the tasks it waited on; a
-/// branch that clashes is left out and named in `$CORK_UNMERGED`.
+/// branch that clashes is left out and named in `$CORK_UNMERGED`. Once a
+/// channel settles, Cork tidies the copies and the branches another holds.
 #[test]
 fn a_dependent_task_starts_with_its_dependencies_merged() {
     let e = Env::new();
@@ -495,6 +503,40 @@ keywords = ["general"]
         .clone());
     e.wait_state(&c, "completed", Duration::from_secs(40));
     assert_eq!(result(&e, &c), ["a.txt b.txt c.txt ", ""]);
+
+    // The channel has settled, so Cork tidies (26.5): every copy goes, and
+    // so do the branches of a and b, whose work c's branch holds.
+    let branches = || {
+        let o = std::process::Command::new("git")
+            .args(["branch", "--list", "cork/*", "--format=%(refname:short)"])
+            .current_dir(&p)
+            .output()
+            .unwrap();
+        String::from_utf8(o.stdout).unwrap()
+    };
+    let copies = e.home().join("worktrees").join("plan");
+    let empty = |d: &std::path::Path| {
+        std::fs::read_dir(d)
+            .map(|r| {
+                r.flatten()
+                    .all(|x| x.file_name().to_string_lossy().starts_with('.'))
+            })
+            .unwrap_or(true)
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !(empty(&copies) && branches().lines().count() == 1) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "not tidied: {}",
+            branches()
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert_eq!(branches().trim(), format!("cork/{c}/1"));
+    // A task posted later that waits on a still gets a's work, from c's branch.
+    let g = id(json_in(&e, &p, &["task", "create", "work", "g", "--after", &a])["task"].clone());
+    e.wait_state(&g, "completed", Duration::from_secs(40));
+    assert_eq!(result(&e, &g), ["a.txt b.txt c.txt g.txt ", ""]);
 
     // Two tasks write the same file: the second branch clashes.
     let d = id(create_in(&e, &p, "work", "same"));

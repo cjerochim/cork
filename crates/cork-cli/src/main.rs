@@ -1475,7 +1475,7 @@ async fn tasks(
             after,
             replaces,
         } => {
-            let (channel, filled) = projects::resolve_channel(&home, &client, &channel).await?;
+            let (channel, filled) = projects::full_channel(&home, &client, &channel).await?;
             if filled && !json {
                 eprintln!("cork: posting to {channel}");
             } else if !json && matches!(channel.split('/').next(), Some("work")) {
@@ -1817,7 +1817,7 @@ async fn channel_cmd(
     };
     let (op, channel, body) = match cmd {
         ChannelCmd::Watch { channel, w } => {
-            let channel = projects::fill_short(home, &channel)?;
+            let channel = projects::full_channel(home, client, &channel).await?.0;
             return watch::watch(client, w.watch(watch::Target::Channel(channel), json)).await;
         }
         ChannelCmd::List => {
@@ -1851,7 +1851,7 @@ async fn channel_cmd(
             return Ok(0);
         }
         ChannelCmd::Show { channel } => {
-            let channel = projects::fill_short(home, &channel)?;
+            let channel = projects::full_channel(home, client, &channel).await?.0;
             let tasks = watch::tasks(client, &format!("{channel}/"), None).await?;
             let c: ChannelsOut =
                 serde_json::from_value(client.get("/channels").await?).map_err(internal)?;
@@ -1909,7 +1909,7 @@ async fn channel_cmd(
         ),
         ChannelCmd::Release { channel } => ("release", channel, LeadReq::default()),
     };
-    let channel = projects::fill_short(home, &channel)?;
+    let channel = projects::full_channel(home, client, &channel).await?.0;
     let v = client
         .post(
             &format!("/channels/{}/{op}", cork_client::segment(&channel)),
@@ -2000,7 +2000,7 @@ async fn create_plan(
     let mut plan: PlanReq = serde_json::from_str(&text)
         .map_err(|e| usage(format!("{} is not a plan: {e}", file.display())))?;
     let ch = plan.channel.get_or_insert_with(|| channel.to_string());
-    *ch = projects::resolve_channel(home, client, ch).await?.0;
+    *ch = projects::full_channel(home, client, ch).await?.0;
     if plan.tasks.iter().any(|t| !t.needs.is_empty()) {
         let l = workers::load(home, models, None)?;
         for t in &mut plan.tasks {
