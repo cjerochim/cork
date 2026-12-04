@@ -467,7 +467,8 @@ fn one_cap_holds_across_every_team() {
 }
 
 /// 26.5: a task's copy starts with the work of the tasks it waited on; a
-/// branch that clashes is left out and named in `$CORK_UNMERGED`.
+/// branch that clashes is left out and named in `$CORK_UNMERGED`. Once a
+/// channel settles, Cork tidies the copies and the branches another holds.
 #[test]
 fn a_dependent_task_starts_with_its_dependencies_merged() {
     let e = Env::new();
@@ -504,6 +505,40 @@ keywords = ["general"]
         .clone());
     e.wait_state(&c, "completed", Duration::from_secs(40));
     assert_eq!(result(&e, &c), ["a.txt b.txt c.txt ", ""]);
+
+    // The channel has settled, so Cork tidies (26.5): every copy goes, and
+    // so do the branches of a and b, whose work c's branch holds.
+    let branches = || {
+        let o = std::process::Command::new("git")
+            .args(["branch", "--list", "cork/*", "--format=%(refname:short)"])
+            .current_dir(&p)
+            .output()
+            .unwrap();
+        String::from_utf8(o.stdout).unwrap()
+    };
+    let copies = e.home().join("worktrees").join("plan");
+    let empty = |d: &std::path::Path| {
+        std::fs::read_dir(d)
+            .map(|r| {
+                r.flatten()
+                    .all(|x| x.file_name().to_string_lossy().starts_with('.'))
+            })
+            .unwrap_or(true)
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !(empty(&copies) && branches().lines().count() == 1) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "not tidied: {}",
+            branches()
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert_eq!(branches().trim(), format!("cork/{c}/1"));
+    // A task posted later that waits on a still gets a's work, from c's branch.
+    let g = id(json_in(&e, &p, &["task", "create", "work", "g", "--after", &a])["task"].clone());
+    e.wait_state(&g, "completed", Duration::from_secs(40));
+    assert_eq!(result(&e, &g), ["a.txt b.txt c.txt g.txt ", ""]);
 
     // Two tasks write the same file: the second branch clashes.
     let d = id(create_in(&e, &p, "work", "same"));

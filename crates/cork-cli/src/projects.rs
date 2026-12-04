@@ -401,7 +401,7 @@ pub fn prepare(
                 &top,
                 &["worktree", "add", "-q", "-b", &branch, &copy_s, "HEAD"],
             )?;
-            unmerged = merge_dependencies(&top, &copy, deps)?;
+            unmerged = merge_dependencies(&top, &base, &copy, deps)?;
         }
     }
     let rel = folder.strip_prefix(&top).unwrap_or(Path::new(""));
@@ -431,12 +431,110 @@ fn newest_branch(top: &Path, task: &str) -> Option<String> {
         .map(|(_, b)| b.to_string())
 }
 
+/// The branch that holds a task's work: its newest own branch, or, once
+/// Cork tidied that away (26.5), the branch it was found inside.
+fn branch_with(top: &Path, base: &Path, task: &str) -> Option<String> {
+    let tidied = tidied(base);
+    let mut task = task.to_string();
+    for _ in 0..64 {
+        if let Some(b) = newest_branch(top, &task) {
+            return Some(b);
+        }
+        task = tidied.get(&task)?.clone();
+    }
+    None
+}
+
+/// Where tidied tasks' work went: `<task> <task whose branch holds it>`.
+const TIDIED: &str = ".tidied";
+
+fn tidied(base: &Path) -> BTreeMap<String, String> {
+    std::fs::read_to_string(base.join(TIDIED))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split_once(' '))
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect()
+}
+
+/// A settled task, as tidying sees it.
+pub struct Settled {
+    pub id: String,
+    pub completed: bool,
+}
+
+/// Tidy a project after one of its channels has settled (26.5): remove the
+/// copies of its tasks, and the branch of each completed task whose work is
+/// already inside another completed task's branch. Branches of failed and
+/// canceled tasks stay. Returns what it removed, for the log.
+pub fn tidy(home: &Path, project: &str, folder: &Path, tasks: &[Settled]) -> Vec<String> {
+    let base = home.join("worktrees").join(project);
+    let Ok(_lock) = Lock::take(&base.join(".lock")) else {
+        return vec![];
+    };
+    let mut done = vec![];
+    let ids: std::collections::HashSet<&str> = tasks.iter().map(|t| t.id.as_str()).collect();
+    for c in copies(home) {
+        if c.path.parent() == Some(base.as_path())
+            && ids.contains(c.task.as_str())
+            && remove_copy(&c).is_ok()
+        {
+            done.push(format!("removed {}", c.path.display()));
+        }
+    }
+    let Ok(top) = git_out(folder, &["rev-parse", "--show-toplevel"]) else {
+        return done;
+    };
+    let top = PathBuf::from(top);
+    let mut branches: Vec<(String, String)> = tasks
+        .iter()
+        .filter(|t| t.completed)
+        .filter_map(|t| Some((t.id.clone(), newest_branch(&top, &t.id)?)))
+        .collect();
+    let mut i = 0;
+    while i < branches.len() {
+        let (task, b) = branches[i].clone();
+        let inside = branches.iter().find(|(u, ub)| {
+            u != &task && git(&top, &["merge-base", "--is-ancestor", &b, ub]).is_ok()
+        });
+        match inside {
+            Some((u, _)) => {
+                let u = u.clone();
+                if git(&top, &["branch", "-q", "-D", &b]).is_ok() {
+                    let line = format!("{task} {u}\n");
+                    let _ = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(base.join(TIDIED))
+                        .and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
+                    done.push(format!(
+                        "deleted {b}, which is inside {}",
+                        branches
+                            .iter()
+                            .find(|(x, _)| *x == u)
+                            .map(|(_, ub)| ub.as_str())
+                            .unwrap_or("")
+                    ));
+                }
+                branches.remove(i);
+            }
+            None => i += 1,
+        }
+    }
+    done
+}
+
 /// Merge each dependency's newest branch into a fresh copy, in order. A
 /// clash is undone and its branch returned, for the agent to merge.
-fn merge_dependencies(top: &Path, copy: &Path, deps: &[String]) -> Result<Vec<String>, String> {
+fn merge_dependencies(
+    top: &Path,
+    base: &Path,
+    copy: &Path,
+    deps: &[String],
+) -> Result<Vec<String>, String> {
     let mut unmerged = vec![];
     for dep in deps {
-        let Some(b) = newest_branch(top, dep) else {
+        let Some(b) = branch_with(top, base, dep) else {
             continue;
         };
         let merged = git(
