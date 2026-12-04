@@ -54,12 +54,12 @@ struct Fleet {
 
 impl Fleet {
     fn up(e: &Env, name: &str, pools: &str) -> Self {
-        std::fs::write(e.home().join("models.toml"), MODELS).unwrap();
+        std::fs::write(e.home().join("cork.toml"), MODELS).unwrap();
         let config = e.home().join(format!("{name}.toml"));
         std::fs::write(
             &config,
             format!(
-                "[fleet]\nname = \"{name}\"\nmodels = \"models.toml\"\nmax_workers = 20\n{pools}"
+                "[fleet]\nname = \"{name}\"\nmodels = \"cork.toml\"\nmax_workers = 20\n{pools}"
             ),
         )
         .unwrap();
@@ -527,7 +527,7 @@ fn reload_moves_a_pool_to_a_new_model() {
     );
     assert_eq!(r2.as_str().unwrap().trim(), "sonnet did it");
     // A broken config is refused and the running one kept.
-    std::fs::write(&f.config, "[fleet]\nname = \"l\"\nmodels = \"models.toml\"\n[pool.p]\nmodel = \"gpt\"\nselect = \"w\"\n").unwrap();
+    std::fs::write(&f.config, "[fleet]\nname = \"l\"\nmodels = \"cork.toml\"\n[pool.p]\nmodel = \"gpt\"\nselect = \"w\"\n").unwrap();
     let o = e.run(&["team", "reload", "--fleet", "l"]);
     assert_eq!(o.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&o.stderr).contains("kept the running config"));
@@ -641,7 +641,7 @@ fn escalation_scenario_retries_one_tier_up_from_the_old_branch() {
          [pool.strong]\nmodel = \"opus\"\nselect = \"work/\"\ncount = 1\n",
     );
     // Swap in this scenario's catalog; reload so the fleet runs it.
-    std::fs::write(e.home().join("models.toml"), ESCALATION_MODELS).unwrap();
+    std::fs::write(e.home().join("cork.toml"), ESCALATION_MODELS).unwrap();
     f.ctl(&e, &["reload"]);
     let cfg = f.config.to_str().unwrap().to_string();
 
@@ -752,7 +752,7 @@ fn escalation_scenario_retries_one_tier_up_from_the_old_branch() {
 #[test]
 fn escalating_a_ready_task_cancels_it() {
     let e = Env::new();
-    std::fs::write(e.home().join("models.toml"), ESCALATION_MODELS).unwrap();
+    std::fs::write(e.home().join("cork.toml"), ESCALATION_MODELS).unwrap();
     let old = create(&e, "parked", "write docs", &["--needs", "docs"]);
     let r = e.json(&["task", "escalate", &old]);
     assert_eq!(r["canceled_old"], true);

@@ -75,10 +75,10 @@ fn real(p: &Path) -> PathBuf {
     std::fs::canonicalize(p).unwrap()
 }
 
-/// A home with the dummy models and these teams, and a log the workers write.
+/// A home `cork.toml` with these teams and the dummy models, and a log the
+/// workers write.
 fn home(e: &Env, teams: &str) -> PathBuf {
-    std::fs::write(e.home().join("models.toml"), MODELS).unwrap();
-    std::fs::write(e.home().join("teams.toml"), teams).unwrap();
+    std::fs::write(e.home().join("cork.toml"), format!("{teams}\n{MODELS}")).unwrap();
     let log = e.home().join("runs.log");
     e.set_env("LOG", log.to_str().unwrap());
     log
@@ -283,11 +283,9 @@ fn teams_are_picked_by_name_project_first_and_edits_apply_while_running() {
             .unwrap()
             .ends_with("shop/cork.toml")
     );
-    assert!(
-        row("dummy", true)["file"]
-            .as_str()
-            .unwrap()
-            .ends_with("teams.toml")
+    assert_eq!(
+        row("dummy", true)["file"].as_str().unwrap(),
+        real(e.home()).join("cork.toml").to_str().unwrap()
     );
     assert!(
         row("wide", false)["file"]
@@ -468,7 +466,7 @@ fn a_dependent_task_starts_with_its_dependencies_merged() {
         &e,
         "default = \"build\"\n[team.build.pool.b]\nmodel = \"builder\"\ncount = 2\n",
     );
-    let mut models = std::fs::read_to_string(e.home().join("models.toml")).unwrap();
+    let mut models = std::fs::read_to_string(e.home().join("cork.toml")).unwrap();
     // Writes `<text>.txt` holding its own id, commits it, and reports the
     // .txt files its copy has and what Cork could not merge.
     models.push_str(
@@ -480,7 +478,7 @@ cost = 0
 keywords = ["general"]
 "#,
     );
-    std::fs::write(e.home().join("models.toml"), models).unwrap();
+    std::fs::write(e.home().join("cork.toml"), models).unwrap();
     let t = tempfile::tempdir().unwrap();
     let p = folder(t.path(), "Plan");
     std::fs::write(p.join("readme.md"), "plan").unwrap();
@@ -512,60 +510,45 @@ keywords = ["general"]
     down(&e, "plan", team);
 }
 
+/// 26.6: a 0.4 home's `teams.toml` and `models.toml` become one `cork.toml`,
+/// once; the old files stay, unused.
 #[test]
-fn a_0_3_0_home_moves_to_teams() {
+fn a_0_4_home_moves_to_one_cork_toml() {
     let e = Env::new();
+    let teams = "# my teams\ndefault = \"two\"\nmax_workers = 5\n\
+                 [team.two.pool.w]\nmodel = \"dummy\"\ncount = 2\n";
+    std::fs::write(e.home().join("teams.toml"), teams).unwrap();
     std::fs::write(e.home().join("models.toml"), MODELS).unwrap();
-    std::fs::write(
-        e.home().join("workers.toml"),
-        "[fleet]\nname = \"one\"\nmodels = \"models.toml\"\nmax_workers = 5\n\
-         [pool.w]\nmodel = \"dummy\"\nselect = \"*/work/\"\ncount = 2\n\
-         [pool.lead]\nmodel = \"lead\"\nselect = \"*/features/\"\n\
-         [pool.all]\nmodel = \"dummy\"\nselect = [\"**\", \"!*/features/\"]\ncount = 0\n",
-    )
-    .unwrap();
     let t = tempfile::tempdir().unwrap();
     let shop = folder(t.path(), "Shop");
-    let other = folder(t.path(), "Other Thing");
-    std::fs::write(
-        e.home().join("projects.toml"),
-        format!(
-            "[project.shop]\nfolder = \"{}\"\n[project.ot]\nfolder = \"{}\"\n",
-            shop.display(),
-            other.display()
-        ),
-    )
-    .unwrap();
     let o = run_in(&e, &shop, &["team", "list"]);
     assert_eq!(o.status.code(), Some(0), "{o:?}");
     let err = String::from_utf8_lossy(&o.stderr);
-    assert!(err.contains("now the team `default`"), "{err}");
+    assert!(err.contains("wrote") && err.contains("cork.toml"), "{err}");
+    let names = |o: &std::process::Output| -> Vec<String> {
+        String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .filter_map(|l| l.split_whitespace().next().map(str::to_string))
+            .collect()
+    };
+    assert!(names(&o).contains(&"two".to_string()), "{o:?}");
+    let joined = std::fs::read_to_string(e.home().join("cork.toml")).unwrap();
+    // The text is kept, comments and all.
     assert!(
-        err.contains(&format!("cd {} && cork team up", shop.display())),
-        "{err}"
+        joined.contains("# my teams") && joined.contains("[model.dummy]"),
+        "{joined}"
     );
-    assert!(err.contains("name = \"ot\""), "{err}");
-    assert!(!err.contains("name = \"shop\""), "{err}");
-    // The new file loads, inside the project.
-    let teams = std::fs::read_to_string(e.home().join("teams.toml")).unwrap();
-    assert!(teams.contains("max_workers = 5"), "{teams}");
-    let team = up(&e, &shop, &[]);
-    let s = json_in(&e, &shop, &["team", "status"]);
-    let sel: Vec<&str> = s["pools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|p| p["select"].as_str().unwrap())
-        .collect();
-    assert!(
-        sel.contains(&"shop/work/") && sel.contains(&"shop/features/"),
-        "{sel:?}"
-    );
-    // Nothing was written into the project's folders.
-    assert_eq!(std::fs::read_dir(&shop).unwrap().count(), 0);
-    assert_eq!(std::fs::read_dir(&other).unwrap().count(), 0);
-    // It runs once: a second command says nothing more.
+    assert!(e.home().join("teams.toml").is_file());
+    assert!(e.home().join("models.toml").is_file());
+    // The old files are no longer read: a team only they name is gone.
+    std::fs::write(
+        e.home().join("teams.toml"),
+        format!("{teams}[team.old.pool.w]\nmodel = \"dummy\"\n"),
+    )
+    .unwrap();
     let o = run_in(&e, &shop, &["team", "list"]);
     assert!(!String::from_utf8_lossy(&o.stderr).contains("wrote"));
-    down(&e, "shop", team);
+    assert!(!names(&o).contains(&"old".to_string()), "{o:?}");
+    // Nothing was written into the project's folder.
+    assert_eq!(std::fs::read_dir(&shop).unwrap().count(), 0);
 }

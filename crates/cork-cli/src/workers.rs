@@ -32,7 +32,7 @@ pub struct Loaded {
 
 /// Find the catalog: `--models`/`CORK_MODELS`, else the one a named fleet
 /// file names, else the models the folder can see (24.4): its `cork.toml`,
-/// the files that includes, the home `teams.toml`, the home `models.toml`.
+/// the files that includes, the home `cork.toml` and the files it includes.
 /// Inside a project, its team is the fleet `match` asks about.
 pub fn load(
     home: &Path,
@@ -67,7 +67,7 @@ pub fn load(
     if teams.catalog.models.is_empty() {
         return Err(usage(format!(
             "no model catalog: pass --models FILE, set CORK_MODELS, run `cork init`, or write {}",
-            home.join("models.toml").display()
+            home.join(cork_fleet::team::HOME_FILE).display()
         )));
     }
     let fleet = here.and_then(|h| {

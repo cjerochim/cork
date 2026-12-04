@@ -610,25 +610,6 @@ pub fn remove_copy(c: &Copy) -> Result<(), String> {
     std::fs::remove_dir_all(&c.path).map_err(|e| e.to_string())
 }
 
-/// The folders `projects.toml` listed before 24, for moving to teams (24.13).
-pub fn old_projects(home: &Path) -> BTreeMap<String, PathBuf> {
-    let Ok(text) = std::fs::read_to_string(home.join("projects.toml")) else {
-        return BTreeMap::new();
-    };
-    let Ok(t) = toml::from_str::<toml::Table>(&text) else {
-        return BTreeMap::new();
-    };
-    let mut out = BTreeMap::new();
-    if let Some(toml::Value::Table(ps)) = t.get("project") {
-        for (n, v) in ps {
-            if let Some(f) = v.get("folder").and_then(|f| f.as_str()) {
-                out.insert(n.clone(), cork_fleet::team::expand(f, Path::new("/")));
-            }
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

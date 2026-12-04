@@ -56,7 +56,7 @@ fn close(a: &Value, b: f64) -> bool {
 #[test]
 fn stats_charge_escalations_to_the_start_and_count_killed_attempts() {
     let e = Env::new();
-    let models = e.home().join("models.toml");
+    let models = e.home().join("catalog.toml");
     std::fs::write(&models, MODELS).unwrap();
     let models = models.to_str().unwrap();
 
