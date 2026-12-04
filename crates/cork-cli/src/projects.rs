@@ -247,69 +247,43 @@ pub async fn board_projects(client: &Client) -> Vec<String> {
     out
 }
 
-fn closest<'a>(w: &str, names: &'a [String]) -> Option<&'a str> {
-    let (d, best) = names
-        .iter()
-        .map(|k| (cork_fleet::catalog::edit_distance(w, k), k.as_str()))
-        .min()?;
-    (d <= (w.chars().count() / 3).max(2)).then_some(best)
-}
-
-/// A channel as typed, with the short `work` filled in inside a project
-/// (24.9). Nothing else is checked: a lead may claim a channel nothing has
-/// been posted to yet.
-pub fn fill_short(home: &Path, channel: &str) -> Result<String, ClientError> {
-    let ch = channel.trim().trim_matches('/');
-    if ch.split('/').next() == Some(WORK)
-        && let Some(h) = here(home)?
-    {
-        return Ok(format!("{}/{ch}", h.name));
-    }
-    Ok(ch.to_string())
-}
-
-/// The channel a new task goes to (24.9). Inside a project, `work` (and
-/// channels under it) is short for that project's. A
-/// channel shaped like `<p>/features` or `<p>/work` must name a project the
-/// board or this machine knows. Returns the channel, and whether it was
-/// filled in.
-pub async fn resolve_channel(
+/// A channel as typed, in full (26.3). A channel is named in full from
+/// anywhere: `shop/work`. Inside a project's folder, the short `work` (and
+/// channels under it) means that project's. Outside one, a short name is
+/// refused, with the projects the board knows. Returns the channel, and
+/// whether it was filled in.
+pub async fn full_channel(
     home: &Path,
     client: &Client,
     channel: &str,
 ) -> Result<(String, bool), ClientError> {
     let ch = channel.trim().trim_matches('/');
-    let first = ch.split('/').next().unwrap_or("");
-    if first == WORK {
-        if let Some(h) = here(home)? {
-            check_same_name(home, &h)?;
-            return Ok((format!("{}/{ch}", h.name), true));
-        }
+    if ch.split('/').next() != Some(WORK) {
         return Ok((ch.to_string(), false));
     }
-    if let Some(name) = project_of(ch) {
-        let recs = records(home);
-        if recs.contains_key(name) || here(home)?.is_some_and(|h| h.name == name) {
-            return Ok((ch.to_string(), false));
-        }
-        let mut names = board_projects(client).await;
-        if names.iter().any(|n| n == name) {
-            return Ok((ch.to_string(), false));
-        }
-        names.extend(recs.into_keys());
-        names.sort();
-        names.dedup();
-        let hint = match closest(name, &names) {
-            Some(c) => format!("; did you mean `{c}`?"),
-            None if names.is_empty() => String::new(),
-            None => format!("; the projects are {}", names.join(", ")),
-        };
-        return Err(usage(format!(
-            "`{ch}` is for project `{name}`, which has no cards and no team{hint} \
-             Post its first card from inside its folder, or start its team there with `cork team up`."
-        )));
+    if let Some(h) = here(home)? {
+        check_same_name(home, &h)?;
+        return Ok((format!("{}/{ch}", h.name), true));
     }
-    Ok((ch.to_string(), false))
+    let mut names = board_projects(client).await;
+    names.extend(records(home).into_keys());
+    names.sort();
+    names.dedup();
+    let known = match names.first() {
+        None => "The board knows no projects yet.".to_string(),
+        Some(first) => format!(
+            "The board knows {}; for example `{first}/{ch}`.",
+            names
+                .iter()
+                .map(|n| format!("`{n}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    };
+    Err(usage(format!(
+        "`{ch}` is short for a project's channel, and you are not in a project's folder. \
+         Name the channel in full, starting with its project. {known}"
+    )))
 }
 
 /// Where a task's agent works: its own copy of the project folder.

@@ -365,14 +365,13 @@ pub const WORK: &str = "work";
 /// and `work` are the channels from before projects.
 pub const RESERVED_PROJECTS: [&str; 3] = ["cork", FEATURES, WORK];
 
-/// The project a channel says it is for, by its shape alone:
-/// `<project>/features…` or `<project>/work…`. Whether that project exists is
-/// for whoever holds the list of projects.
+/// The project a channel is for: its first part, as in `shop/work` or
+/// `shop/docs/api` (25). A channel of one part, or one under a reserved
+/// name (`cork/`, `work/`, `features/`), belongs to no project. Whether the
+/// project exists is for whoever holds the list of projects.
 pub fn project_of(channel: &str) -> Option<&str> {
-    let mut segs = channel.split('/');
-    let first = segs.next()?;
-    let second = segs.next()?;
-    ((second == FEATURES || second == WORK) && !RESERVED_PROJECTS.contains(&first)).then_some(first)
+    let (first, _) = channel.split_once('/')?;
+    (!first.is_empty() && !RESERVED_PROJECTS.contains(&first)).then_some(first)
 }
 
 impl Pattern {
@@ -566,7 +565,9 @@ mod tests {
     fn projects_by_shape() {
         assert_eq!(project_of("shop/work"), Some("shop"));
         assert_eq!(project_of("shop/features/x"), Some("shop"));
-        assert_eq!(project_of("shop/notes"), None);
+        assert_eq!(project_of("shop/notes"), Some("shop"));
+        assert_eq!(project_of("shop"), None);
+        assert_eq!(project_of("cork/fleet"), None);
         assert_eq!(project_of("work/shop"), None);
         assert_eq!(project_of("features"), None);
     }

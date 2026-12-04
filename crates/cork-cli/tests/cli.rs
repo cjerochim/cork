@@ -18,17 +18,17 @@ fn read_reply_and_claims_are_per_profile() {
     assert_eq!(thread["root"]["labels"]["k"], "v");
     assert_eq!(thread["replies"][0]["text"], "a reply");
     // A channel is followed with `channel watch`, not read.
-    e.expect(2, &["task", "read", "work"]);
+    e.expect(2, &["task", "read", "jobs"]);
 
-    let task = e.ok(&["task", "create", "work", "fix it", "--lease", "1m"]);
+    let task = e.ok(&["task", "create", "jobs", "fix it", "--lease", "1m"]);
     assert_eq!(
-        e.ok(&["--as", "a", "task", "claim", "--ready", "work/"])
+        e.ok(&["--as", "a", "task", "claim", "--ready", "jobs/"])
             .lines()
             .next(),
         Some(task.as_str())
     );
     // Nothing else is ready.
-    e.expect(3, &["--as", "b", "task", "claim", "--ready", "work/"]);
+    e.expect(3, &["--as", "b", "task", "claim", "--ready", "jobs/"]);
     // Claiming a held task by id is task_claimed.
     e.expect(7, &["--as", "b", "task", "claim", &task]);
     // Another profile, or the person, has no claim to send.
@@ -67,9 +67,9 @@ fn read_reply_and_claims_are_per_profile() {
 #[test]
 fn wait_returns_on_a_matching_post_and_times_out_otherwise() {
     let e = Env::new();
-    let t = e.ok(&["task", "create", "work/a", "talk here"]);
-    e.expect(4, &["wait", "work", "--timeout", "300ms"]);
-    let mut w = e.spawn(&["--json", "wait", "work/", "--label", "k=v"]);
+    let t = e.ok(&["task", "create", "jobs/a", "talk here"]);
+    e.expect(4, &["wait", "jobs", "--timeout", "300ms"]);
+    let mut w = e.spawn(&["--json", "wait", "jobs/", "--label", "k=v"]);
     std::thread::sleep(Duration::from_millis(500));
     e.ok(&["task", "reply", &t, "no label"]);
     e.ok(&["task", "reply", &t, "labelled", "--label", "k=v"]);
@@ -79,11 +79,11 @@ fn wait_returns_on_a_matching_post_and_times_out_otherwise() {
     assert_eq!(v["data"]["text"], "labelled");
 
     // A lead waits for a task to finish.
-    let t = e.ok(&["task", "create", "work/plan", "do"]);
+    let t = e.ok(&["task", "create", "plan", "do"]);
     let mut w = e.spawn(&[
         "--json",
         "wait",
-        "work/",
+        "plan",
         "--label",
         "board.task=completed",
         "--timeout",
@@ -121,7 +121,7 @@ fn ten_clis_at_once_start_one_daemon() {
 #[test]
 fn run_completes_with_the_result_file_and_fails_on_exit() {
     let e = Env::new();
-    let ok = e.ok(&["task", "create", "work", "do it"]);
+    let ok = e.ok(&["task", "create", "jobs", "do it"]);
     let out = e.ok(&[
         "--as",
         "w",
@@ -139,7 +139,7 @@ fn run_completes_with_the_result_file_and_fails_on_exit() {
         "from-file\n"
     );
 
-    let bad = e.ok(&["task", "create", "work", "fail it"]);
+    let bad = e.ok(&["task", "create", "jobs", "fail it"]);
     e.expect(
         8,
         &[
@@ -164,7 +164,7 @@ fn run_completes_with_the_result_file_and_fails_on_exit() {
     );
 
     // Blocked from inside: the wrapper settles nothing and exits 9.
-    let q = e.ok(&["task", "create", "work", "ask"]);
+    let q = e.ok(&["task", "create", "jobs", "ask"]);
     e.expect(
         9,
         &[
@@ -184,7 +184,7 @@ fn run_completes_with_the_result_file_and_fails_on_exit() {
     assert_eq!(e.state(&q), "blocked");
 
     // --max-runtime fails the task.
-    let slow = e.ok(&["task", "create", "work", "slow"]);
+    let slow = e.ok(&["task", "create", "jobs", "slow"]);
     e.expect(
         10,
         &[
@@ -205,7 +205,7 @@ fn run_completes_with_the_result_file_and_fails_on_exit() {
 #[test]
 fn kill_9_worker_then_another_finishes_and_the_late_complete_is_claim_lost() {
     let e = Env::new();
-    let task = e.ok(&["task", "create", "work", "crash me", "--lease", "1s"]);
+    let task = e.ok(&["task", "create", "jobs", "crash me", "--lease", "1s"]);
     let claim_file = e.home().join("claim");
     let pid_file = e.home().join("pid");
     let script = format!(
@@ -230,7 +230,7 @@ fn kill_9_worker_then_another_finishes_and_the_late_complete_is_claim_lost() {
     // Another worker takes it once the lease ends.
     let started = Instant::now();
     e.ok(&[
-        "--as", "w2", "task", "run", "--ready", "work", "--wait", "10s", "--", "true",
+        "--as", "w2", "task", "run", "--ready", "jobs", "--wait", "10s", "--", "true",
     ]);
     assert!(started.elapsed() < Duration::from_secs(5));
     assert_eq!(e.state(&task), "completed");
@@ -248,7 +248,7 @@ fn a_worker_that_kills_itself_uses_up_the_attempts() {
     let task = e.ok(&[
         "task",
         "create",
-        "work",
+        "jobs",
         "poison",
         "--lease",
         "300ms",
@@ -300,7 +300,7 @@ fn ten_wrappers_survive_a_daemon_restart() {
             e.ok(&[
                 "task",
                 "create",
-                "work",
+                "jobs",
                 &format!("task {i}"),
                 "--lease",
                 "4s",
@@ -342,9 +342,9 @@ fn ten_wrappers_survive_a_daemon_restart() {
 #[test]
 fn export_then_import_gives_the_same_log_and_rebuild_finds_no_diff() {
     let e = Env::new();
-    let m = e.ok(&["task", "create", "work", "hi @bob", "--label", "k=v"]);
+    let m = e.ok(&["task", "create", "jobs", "hi @bob", "--label", "k=v"]);
     e.ok(&["task", "reply", &m, "a reply", "--data", "{\"a\":1}"]);
-    let t = e.ok(&["task", "create", "work/sub", "do", "--label", "step=fix"]);
+    let t = e.ok(&["task", "create", "jobs/sub", "do", "--label", "step=fix"]);
     e.ok(&["--as", "a", "task", "claim", &t]);
     e.ok(&["--as", "a", "task", "block", &t, "why?"]);
     e.ok(&["task", "unblock", &t, "because"]);
@@ -398,7 +398,7 @@ fn export_then_import_gives_the_same_log_and_rebuild_finds_no_diff() {
 #[test]
 fn sigterm_releases_and_a_lost_daemon_exits_11() {
     let e = Env::new();
-    let task = e.ok(&["task", "create", "work", "stop me", "--lease", "1s"]);
+    let task = e.ok(&["task", "create", "jobs", "stop me", "--lease", "1s"]);
     let mut w = e.spawn(&["--as", "w", "task", "run", &task, "--", "sleep", "30"]);
     e.wait_state(&task, "claimed", Duration::from_secs(5));
     unsafe {
@@ -423,8 +423,8 @@ fn sigterm_releases_and_a_lost_daemon_exits_11() {
 #[test]
 fn patterns_on_the_command_line() {
     let e = Env::new();
-    let a = e.ok(&["task", "create", "work/api/tests", "a"]);
-    let _b = e.ok(&["task", "create", "work/tests", "b"]);
+    let a = e.ok(&["task", "create", "jobs/api/tests", "a"]);
+    let _b = e.ok(&["task", "create", "jobs/tests", "b"]);
     let c = e.ok(&["task", "create", "docs/howto", "c"]);
     let ids = |sel: &str| -> Vec<String> {
         e.json(&["task", "list", sel])["tasks"]
@@ -434,10 +434,10 @@ fn patterns_on_the_command_line() {
             .map(|t| t["id"].as_str().unwrap().to_string())
             .collect()
     };
-    assert_eq!(ids("work/*/tests,docs/"), [a.clone(), c.clone()]);
-    assert_eq!(ids("**,!work/"), [c]);
+    assert_eq!(ids("jobs/*/tests,docs/"), [a.clone(), c.clone()]);
+    assert_eq!(ids("**,!jobs/"), [c]);
     assert_eq!(
-        e.ok(&["--as", "w", "task", "claim", "--ready", "work/*/tests"])
+        e.ok(&["--as", "w", "task", "claim", "--ready", "jobs/*/tests"])
             .lines()
             .next(),
         Some(a.as_str())
@@ -581,7 +581,7 @@ fn watch_exits_when_someone_is_needed() {
         ],
     );
 
-    // The answer comes, the work goes on, and the second task fails.
+    // The answer comes, the jobs goes on, and the second task fails.
     e.ok(&["task", "unblock", &one, "REST"]);
     e.ok(&["--as", "a", "task", "claim", &one]);
     e.ok(&["--as", "a", "task", "complete", &one, "api on cork/x/1"]);
@@ -613,19 +613,19 @@ fn watch_exits_when_someone_is_needed() {
 #[test]
 fn old_names_still_work_for_one_release() {
     let e = Env::new();
-    let o = e.run(&["--as", "w", "tasks", "create", "work", "old"]);
+    let o = e.run(&["--as", "w", "tasks", "create", "jobs", "old"]);
     assert!(o.status.success());
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(err.contains("`cork tasks` is now `cork task`"), "{err}");
     let id = String::from_utf8(o.stdout).unwrap().trim().to_string();
     e.ok(&["reply", &id, "still here"]);
     assert_eq!(e.json(&["read", &id])["replies"][0]["text"], "still here");
-    assert!(e.ok(&["channels"]).contains("work"));
+    assert!(e.ok(&["channels"]).contains("jobs"));
     assert!(e.ok(&["skill"]).contains("worker"));
     assert!(e.ok(&["skill", "worker"]).contains("name: cork"));
     assert!(e.ok(&["whoami"]).contains("tester"));
     assert_eq!(e.run(&["serve", "status"]).status.code(), Some(0));
-    let o = e.run(&["post", "work", "hi"]);
+    let o = e.run(&["post", "jobs", "hi"]);
     assert_eq!(o.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&o.stderr).contains("`cork post` is gone"));
     assert_eq!(e.run(&["workers", "list"]).status.code(), Some(2));

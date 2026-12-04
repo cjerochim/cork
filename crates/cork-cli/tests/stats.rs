@@ -61,7 +61,7 @@ fn stats_charge_escalations_to_the_start_and_count_killed_attempts() {
     let models = models.to_str().unwrap();
 
     // A: haiku fails; B, its escalated retry, sonnet completes.
-    let a = e.ok(&["task", "create", "work", "fix the bug"]);
+    let a = e.ok(&["task", "create", "jobs", "fix the bug"]);
     assert_eq!(
         run_as(
             &e,
@@ -75,7 +75,7 @@ fn stats_charge_escalations_to_the_start_and_count_killed_attempts() {
     let b = e.ok(&[
         "task",
         "create",
-        "work",
+        "jobs",
         "fix the bug, again",
         "--label",
         &format!("retry_of={a}"),
@@ -84,7 +84,7 @@ fn stats_charge_escalations_to_the_start_and_count_killed_attempts() {
 
     // C: the first wrapper is killed with kill -9, so its usage is lost;
     // haiku then completes it.
-    let c = e.ok(&["task", "create", "work", "crash me", "--lease", "1s"]);
+    let c = e.ok(&["task", "create", "jobs", "crash me", "--lease", "1s"]);
     let pid_file = e.home().join("pid");
     let mut w = e
         .cmd()
