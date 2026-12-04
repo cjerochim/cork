@@ -143,7 +143,7 @@ fn until(what: &str, within: Duration, mut f: impl FnMut() -> bool) {
 fn create(e: &Env, channel: &str, text: &str, extra: &[&str]) -> String {
     let mut a = vec!["task", "create", channel, text];
     a.extend_from_slice(extra);
-    e.ok(&a)
+    e.post(&a)
 }
 
 fn history(e: &Env, id: &str) -> Vec<Value> {
@@ -895,24 +895,24 @@ fn pattern_pools_route_report_overlaps_and_explain() {
     assert!(msg.contains("general and tests overlap"), "{msg}");
 
     let cfg = format!("--config={}", f.config.display());
-    let out = e.ok(&["team", "match", &t, &cfg]);
+    let out = squeezed(&e.ok(&["team", "match", &t, &cfg]));
     assert!(
-        out.contains("task in jobs/api/tests, needs nothing"),
+        out.contains("Channel jobs/api/tests\nNeeds nothing"),
         "{out}"
     );
     assert!(
-        out.contains("pool tests (haiku): covers (select jobs/*/tests matched)"),
+        out.contains("tests haiku covers (select jobs/*/tests matched)"),
         "{out}"
     );
     assert!(
-        out.contains("pool general (sonnet): covers (select ** matched)"),
+        out.contains("general sonnet covers (select ** matched)"),
         "{out}"
     );
     assert!(
-        out.contains("pool docs (opus): does not select jobs/api/tests (docs/ only)"),
+        out.contains("docs opus does not select jobs/api/tests (docs/ only)"),
         "{out}"
     );
-    let out = e.ok(&[
+    let out = squeezed(&e.ok(&[
         "team",
         "match",
         "--channel",
@@ -920,12 +920,12 @@ fn pattern_pools_route_report_overlaps_and_explain() {
         "--needs",
         "rust",
         &cfg,
-    ]);
+    ]));
     assert!(
-        out.contains("pool general (sonnet): does not select docs/x (excluded by !docs/)"),
+        out.contains("general sonnet does not select docs/x (excluded by !docs/)"),
         "{out}"
     );
-    assert!(out.contains("gives it to pool docs (opus)"), "{out}");
+    assert!(out.contains("gives it to docs (opus)"), "{out}");
 }
 
 /// The roster messages the fleet posted to `cork/fleet`, oldest first.

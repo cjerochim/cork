@@ -313,7 +313,7 @@ pub fn project_for(
     if let Some((p, f)) = given {
         if p != name {
             return Err(format!(
-                "this task is for project `{name}`, but the team that took it works on `{p}`"
+                "it is for project `{name}`, but the team that took it works on `{p}`"
             ));
         }
         return Ok(Some((name.to_string(), f.to_path_buf())));
@@ -321,8 +321,8 @@ pub fn project_for(
     match here(home).map_err(|e| e.message.clone())? {
         Some(h) if h.name == name => Ok(Some((h.name, h.root))),
         _ => Err(format!(
-            "this task is for project `{name}`, and it was run outside that project's folder. \
-             Run it from the folder, or start the project's team there with `cork team up`, then unblock this task."
+            "it is for project `{name}` and was run outside that project's folder; \
+             run it from the folder, or start the project's team there with `cork team up`, then unblock it"
         )),
     }
 }

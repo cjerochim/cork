@@ -41,10 +41,6 @@ const COOLDOWN: Duration = Duration::from_secs(5);
 const TICK: Duration = Duration::from_secs(2);
 const STDERR_KEEP: usize = 2048;
 
-/// Error codes a child can exit 1 with when another client got there first.
-/// Those are races, not crashes.
-const RACE_CODES: [&str; 4] = ["task_claimed", "invalid_state", "not_found", "forbidden"];
-
 /// A team as `cork team up` loads it (24.3, 24.4): its fleet, every file it
 /// was built from, and the machine cap.
 pub struct Loaded {
@@ -992,16 +988,11 @@ async fn watch(
     let ran = busy.started.elapsed();
     let now = Instant::now();
     p.workers[i].idle_since = now;
-    let race = code == Some(1)
-        && RACE_CODES
-            .iter()
-            .any(|c| tail.contains(&format!("cork: {c}:")));
     let outcome = match (code, signal) {
         _ if busy.stopping => Outcome::Free,
         (Some(0), _) => Outcome::Success,
         (Some(8), _) if ran < QUICK_FAIL => Outcome::Crash,
         (Some(3 | 4 | 5 | 7 | 8 | 9 | 10), _) => Outcome::Free,
-        (Some(1), _) if race => Outcome::Free,
         (Some(11), _) => Outcome::DaemonLost,
         (Some(130 | 143), _) => Outcome::Free,
         _ => Outcome::Crash,

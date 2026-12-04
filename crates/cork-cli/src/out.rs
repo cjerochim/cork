@@ -69,6 +69,62 @@ pub fn complain(m: Mark, text: &str) {
     eprintln!("{}", mark(m, text, colour));
 }
 
+/// A warning on stderr, with an optional line on what to do.
+pub fn warn(text: &str, then: Option<&str>) {
+    complain(Mark::Warn, text);
+    if let Some(t) = then {
+        eprintln!("  {t}");
+    }
+}
+
+/// An error on stderr: what went wrong, then what to do. A message of the
+/// form "what went wrong; what to do" is split there.
+pub fn error(text: &str) {
+    match text.split_once("; ") {
+        Some((what, then)) if !what.is_empty() && !then.is_empty() => {
+            complain(Mark::Fail, what);
+            eprintln!("  {}", capital(then));
+        }
+        _ => complain(Mark::Fail, text),
+    }
+}
+
+/// The text with its first letter in capitals.
+pub fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().chain(c).collect(),
+        None => String::new(),
+    }
+}
+
+/// The headline mark for a task's state.
+pub fn state_mark(state: &str) -> Mark {
+    match state {
+        "completed" => Mark::Ok,
+        "failed" => Mark::Fail,
+        "blocked" => Mark::Warn,
+        "canceled" => Mark::Stopped,
+        _ => Mark::Running,
+    }
+}
+
+/// The first line of some text, cut to `max` characters.
+pub fn short(text: &str, max: usize) -> String {
+    let line = text.lines().next().unwrap_or("").trim();
+    if line.chars().count() > max {
+        let cut: String = line.chars().take(max - 1).collect();
+        format!("{cut}…")
+    } else {
+        line.to_string()
+    }
+}
+
+/// Local date and time, to the second: `2026-12-04 21:57:03`.
+pub fn stamp(ms: i64) -> String {
+    cork_fleet::say::stamp(ms)
+}
+
 /// Labelled facts, labels lined up, under a headline.
 pub fn facts(rows: &[(&str, String)]) {
     let w = rows

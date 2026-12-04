@@ -38,7 +38,7 @@ impl<F: FnMut(&str) -> Result<Option<Task>>> TaskLookup for F {
 
 fn must(look: &mut dyn TaskLookup, id: &str) -> Result<Task> {
     look.task(id)?
-        .ok_or_else(|| BoardError::not_found(format!("task {id}")))
+        .ok_or_else(|| BoardError::not_found(format!("no task {id}")))
 }
 
 /// The newest task in `id`'s replacement chain.

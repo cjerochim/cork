@@ -134,7 +134,7 @@ A running board also serves them at `/skills/<name>` and `/llms.txt`. In a team,
 
 ## How output reads
 
-Plain output is for reading; `--json` is for machines and has every detail. Each command leads with one line: `✓` worked, `!` a warning, `✗` failed, `●` running, `○` not running. Facts follow with their labels lined up, lists are small tables, and anything left running says how to watch and stop it. Colour and progress show only in a terminal, so logs and tools get plain lines.
+Plain output is for reading; `--json` is for machines and has every detail. Each command leads with one line: `✓` worked, `!` a warning, `✗` failed, `●` running, `○` not running. Facts follow with their labels lined up, lists are small tables, and anything left running says how to watch and stop it. Errors and warnings say what happened, then what to do, on the next line. Scripts read ids and states from `--json`, never from the text, which may change. Colour and progress show only in a terminal, so logs and tools get plain lines.
 
 ## Commands at a glance
 

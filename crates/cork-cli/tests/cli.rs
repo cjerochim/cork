@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 #[test]
 fn read_reply_and_claims_are_per_profile() {
     let e = Env::new();
-    let id = e.ok(&["task", "create", "talk", "hello @fixer", "--label", "k=v"]);
+    let id = e.post(&["task", "create", "talk", "hello @fixer", "--label", "k=v"]);
     e.ok(&["task", "reply", &id, "a reply"]);
     let thread = e.json(&["task", "read", &id]);
     assert_eq!(thread["root"]["text"], "hello @fixer");
@@ -20,12 +20,12 @@ fn read_reply_and_claims_are_per_profile() {
     // A channel is followed with `channel watch`, not read.
     e.expect(2, &["task", "read", "jobs"]);
 
-    let task = e.ok(&["task", "create", "jobs", "fix it", "--lease", "1m"]);
+    let task = e.post(&["task", "create", "jobs", "fix it", "--lease", "1m"]);
     assert_eq!(
         e.ok(&["--as", "a", "task", "claim", "--ready", "jobs/"])
             .lines()
             .next(),
-        Some(task.as_str())
+        Some(format!("✓ claimed {task}").as_str())
     );
     // Nothing else is ready.
     e.expect(3, &["--as", "b", "task", "claim", "--ready", "jobs/"]);
@@ -67,7 +67,7 @@ fn read_reply_and_claims_are_per_profile() {
 #[test]
 fn wait_returns_on_a_matching_post_and_times_out_otherwise() {
     let e = Env::new();
-    let t = e.ok(&["task", "create", "jobs/a", "talk here"]);
+    let t = e.post(&["task", "create", "jobs/a", "talk here"]);
     e.expect(4, &["wait", "jobs", "--timeout", "300ms"]);
     let mut w = e.spawn(&["--json", "wait", "jobs/", "--label", "k=v"]);
     std::thread::sleep(Duration::from_millis(500));
@@ -79,7 +79,7 @@ fn wait_returns_on_a_matching_post_and_times_out_otherwise() {
     assert_eq!(v["data"]["text"], "labelled");
 
     // A lead waits for a task to finish.
-    let t = e.ok(&["task", "create", "plan", "do"]);
+    let t = e.post(&["task", "create", "plan", "do"]);
     let mut w = e.spawn(&[
         "--json",
         "wait",
@@ -121,7 +121,7 @@ fn ten_clis_at_once_start_one_daemon() {
 #[test]
 fn run_completes_with_the_result_file_and_fails_on_exit() {
     let e = Env::new();
-    let ok = e.ok(&["task", "create", "jobs", "do it"]);
+    let ok = e.post(&["task", "create", "jobs", "do it"]);
     let out = e.ok(&[
         "--as",
         "w",
@@ -139,7 +139,7 @@ fn run_completes_with_the_result_file_and_fails_on_exit() {
         "from-file\n"
     );
 
-    let bad = e.ok(&["task", "create", "jobs", "fail it"]);
+    let bad = e.post(&["task", "create", "jobs", "fail it"]);
     e.expect(
         8,
         &[
@@ -164,7 +164,7 @@ fn run_completes_with_the_result_file_and_fails_on_exit() {
     );
 
     // Blocked from inside: the wrapper settles nothing and exits 9.
-    let q = e.ok(&["task", "create", "jobs", "ask"]);
+    let q = e.post(&["task", "create", "jobs", "ask"]);
     e.expect(
         9,
         &[
@@ -184,7 +184,7 @@ fn run_completes_with_the_result_file_and_fails_on_exit() {
     assert_eq!(e.state(&q), "blocked");
 
     // --max-runtime fails the task.
-    let slow = e.ok(&["task", "create", "jobs", "slow"]);
+    let slow = e.post(&["task", "create", "jobs", "slow"]);
     e.expect(
         10,
         &[
@@ -205,7 +205,7 @@ fn run_completes_with_the_result_file_and_fails_on_exit() {
 #[test]
 fn kill_9_worker_then_another_finishes_and_the_late_complete_is_claim_lost() {
     let e = Env::new();
-    let task = e.ok(&["task", "create", "jobs", "crash me", "--lease", "1s"]);
+    let task = e.post(&["task", "create", "jobs", "crash me", "--lease", "1s"]);
     let claim_file = e.home().join("claim");
     let pid_file = e.home().join("pid");
     let script = format!(
@@ -245,7 +245,7 @@ fn kill_9_worker_then_another_finishes_and_the_late_complete_is_claim_lost() {
 #[test]
 fn a_worker_that_kills_itself_uses_up_the_attempts() {
     let e = Env::new();
-    let task = e.ok(&[
+    let task = e.post(&[
         "task",
         "create",
         "jobs",
@@ -297,7 +297,7 @@ fn ten_wrappers_survive_a_daemon_restart() {
     let e = Env::new();
     let ids: Vec<String> = (0..10)
         .map(|i| {
-            e.ok(&[
+            e.post(&[
                 "task",
                 "create",
                 "jobs",
@@ -342,9 +342,9 @@ fn ten_wrappers_survive_a_daemon_restart() {
 #[test]
 fn export_then_import_gives_the_same_log_and_rebuild_finds_no_diff() {
     let e = Env::new();
-    let m = e.ok(&["task", "create", "jobs", "hi @bob", "--label", "k=v"]);
+    let m = e.post(&["task", "create", "jobs", "hi @bob", "--label", "k=v"]);
     e.ok(&["task", "reply", &m, "a reply", "--data", "{\"a\":1}"]);
-    let t = e.ok(&["task", "create", "jobs/sub", "do", "--label", "step=fix"]);
+    let t = e.post(&["task", "create", "jobs/sub", "do", "--label", "step=fix"]);
     e.ok(&["--as", "a", "task", "claim", &t]);
     e.ok(&["--as", "a", "task", "block", &t, "why?"]);
     e.ok(&["task", "unblock", &t, "because"]);
@@ -383,7 +383,7 @@ fn export_then_import_gives_the_same_log_and_rebuild_finds_no_diff() {
         }
     }
     let out = e.ok(&["debug", "rebuild", "--db", copy.to_str().unwrap()]);
-    assert_eq!(out, "projections match the log");
+    assert_eq!(out, "✓ projections match the log");
 
     // debug export with a thread filter has only that thread.
     let lines = e.ok(&["debug", "export", "--thread", &t]);
@@ -398,7 +398,7 @@ fn export_then_import_gives_the_same_log_and_rebuild_finds_no_diff() {
 #[test]
 fn sigterm_releases_and_a_lost_daemon_exits_11() {
     let e = Env::new();
-    let task = e.ok(&["task", "create", "jobs", "stop me", "--lease", "1s"]);
+    let task = e.post(&["task", "create", "jobs", "stop me", "--lease", "1s"]);
     let mut w = e.spawn(&["--as", "w", "task", "run", &task, "--", "sleep", "30"]);
     e.wait_state(&task, "claimed", Duration::from_secs(5));
     unsafe {
@@ -423,9 +423,9 @@ fn sigterm_releases_and_a_lost_daemon_exits_11() {
 #[test]
 fn patterns_on_the_command_line() {
     let e = Env::new();
-    let a = e.ok(&["task", "create", "jobs/api/tests", "a"]);
-    let _b = e.ok(&["task", "create", "jobs/tests", "b"]);
-    let c = e.ok(&["task", "create", "docs/howto", "c"]);
+    let a = e.post(&["task", "create", "jobs/api/tests", "a"]);
+    let _b = e.post(&["task", "create", "jobs/tests", "b"]);
+    let c = e.post(&["task", "create", "docs/howto", "c"]);
     let ids = |sel: &str| -> Vec<String> {
         e.json(&["task", "list", sel])["tasks"]
             .as_array()
@@ -440,7 +440,7 @@ fn patterns_on_the_command_line() {
         e.ok(&["--as", "w", "task", "claim", "--ready", "jobs/*/tests"])
             .lines()
             .next(),
-        Some(a.as_str())
+        Some(format!("✓ claimed {a}").as_str())
     );
     // A partial wildcard is refused, with the reason.
     let o = e.run(&["task", "list", "work-*"]);
@@ -480,7 +480,8 @@ fn version_shows_release_commit_and_build_date() {
 fn leading_a_channel_is_a_claim() {
     let e = Env::new();
     let out = e.ok(&["--as", "claude", "channel", "claim", "shop/work"]);
-    assert!(out.starts_with("shop/work\tled by claude via"), "{out}");
+    assert!(out.starts_with("✓ claude via"), "{out}");
+    assert!(out.contains("leads shop/work"), "{out}");
     // Someone else is refused with task_claimed's exit code, unless they take it.
     e.expect(7, &["--as", "codex", "channel", "claim", "shop/work/api"]);
     let v = e.json(&["--as", "codex", "channel", "claim", "shop/work", "--take"]);
@@ -498,13 +499,17 @@ fn leading_a_channel_is_a_claim() {
         "1h",
     ]);
     let list = e.ok(&["channel", "list"]);
-    assert!(list.contains("shop/work\tled by codex"), "{list}");
+    assert!(
+        list.lines()
+            .any(|l| l.trim_start().starts_with("shop/work") && l.contains("codex")),
+        "{list}"
+    );
     assert!(
         e.ok(&["--as", "codex", "channel", "release", "shop/work"])
             .contains("no longer lead")
     );
     let list = e.ok(&["channel", "list"]);
-    assert!(!list.contains("led by"), "{list}");
+    assert!(!list.contains("codex"), "{list}");
 }
 
 /// 26.4: `channel watch` tells the story and exits when someone is needed:
@@ -545,8 +550,8 @@ fn watch_exits_when_someone_is_needed() {
     let left = v["leads"][0]["expires_at"].as_i64().unwrap() - now;
     assert!(left > 10 * 60_000, "{v}");
 
-    let one = e.ok(&["task", "create", "shop/build", "build the api"]);
-    let two = e.ok(&[
+    let one = e.post(&["task", "create", "shop/build", "build the api"]);
+    let two = e.post(&[
         "task",
         "create",
         "shop/build/ui",
@@ -613,11 +618,12 @@ fn watch_exits_when_someone_is_needed() {
 #[test]
 fn old_names_still_work_for_one_release() {
     let e = Env::new();
-    let o = e.run(&["--as", "w", "tasks", "create", "jobs", "old"]);
+    let o = e.run(&["--as", "w", "--json", "tasks", "create", "jobs", "old"]);
     assert!(o.status.success());
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(err.contains("`cork tasks` is now `cork task`"), "{err}");
-    let id = String::from_utf8(o.stdout).unwrap().trim().to_string();
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    let id = v["task"]["id"].as_str().unwrap().to_string();
     e.ok(&["reply", &id, "still here"]);
     assert_eq!(e.json(&["read", &id])["replies"][0]["text"], "still here");
     assert!(e.ok(&["channels"]).contains("jobs"));

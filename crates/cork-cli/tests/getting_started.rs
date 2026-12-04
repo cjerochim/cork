@@ -165,7 +165,7 @@ fn serve_detach_status_and_stop() {
     let link = e.ok(&["board", "open", "--no-open"]);
     assert!(link.starts_with("http://localhost:"), "{link}");
     // The daemon answers to localhost as well as 127.0.0.1.
-    e.ok(&["task", "create", "jobs", "still here"]);
+    e.post(&["task", "create", "jobs", "still here"]);
 
     let out = e.ok(&["board", "down"]);
     assert!(out.contains("board stopped"), "{out}");
@@ -229,7 +229,7 @@ model = "fake-claude"
     assert_eq!(o.status.code(), Some(2));
     assert!(
         String::from_utf8_lossy(&o.stderr)
-            .contains("unknown usage parser `gpt-json`; known: claude-json"),
+            .contains("unknown usage parser `gpt-json`\n  Known: claude-json"),
         "{o:?}"
     );
 }

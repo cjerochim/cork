@@ -257,7 +257,7 @@ where
     s.write(move |tx| {
         let stored = tx
             .get_task(&task_id)?
-            .ok_or_else(|| BoardError::not_found(format!("task {task_id}")))?;
+            .ok_or_else(|| BoardError::not_found(format!("no task {task_id}")))?;
         let task = stored.task;
         let d = f(&task)?;
         let mut next = task.clone();

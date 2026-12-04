@@ -233,7 +233,7 @@ async fn check_version(client: &Client) -> Result<()> {
     }
     if h.server_version != env!("CARGO_PKG_VERSION") {
         eprintln!(
-            "cork: warning: daemon is version {}, this cork is {}",
+            "! the board is version {}, this cork is {}\n  Restart it with `cork board down`; the next command starts the new one.",
             h.server_version,
             env!("CARGO_PKG_VERSION")
         );

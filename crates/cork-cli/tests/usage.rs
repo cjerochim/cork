@@ -26,7 +26,7 @@ fn a_usage_file_gives_one_reply_per_attempt_for_every_outcome() {
     let e = Env::new();
 
     // Completed.
-    let ok = e.ok(&["task", "create", "jobs", "do it"]);
+    let ok = e.post(&["task", "create", "jobs", "do it"]);
     e.ok(&[
         "--as",
         "w",
@@ -66,7 +66,7 @@ fn a_usage_file_gives_one_reply_per_attempt_for_every_outcome() {
     assert_eq!(e.json(&["task", "show", &ok])["task"]["result"], "done\n");
 
     // Failed, then reopened and failed again: one reply per attempt.
-    let bad = e.ok(&["task", "create", "jobs", "fail it"]);
+    let bad = e.post(&["task", "create", "jobs", "fail it"]);
     for i in 0..2 {
         if i > 0 {
             e.ok(&["task", "reopen", &bad]);
@@ -95,7 +95,7 @@ fn a_usage_file_gives_one_reply_per_attempt_for_every_outcome() {
     assert_ne!(r[0]["data"]["claim_id"], r[1]["data"]["claim_id"]);
 
     // Blocked from inside.
-    let q = e.ok(&["task", "create", "jobs", "ask"]);
+    let q = e.post(&["task", "create", "jobs", "ask"]);
     e.expect(
         9,
         &[
@@ -117,7 +117,7 @@ fn a_usage_file_gives_one_reply_per_attempt_for_every_outcome() {
     assert_eq!(r[0]["data"]["outcome"], "blocked");
 
     // Stopped by --max-runtime.
-    let slow = e.ok(&["task", "create", "jobs", "slow"]);
+    let slow = e.post(&["task", "create", "jobs", "slow"]);
     e.expect(
         10,
         &[
@@ -148,7 +148,7 @@ fn claude_json_output_gives_usage_and_a_readable_result() {
         env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/claude-result.json"
     );
-    let t = e.ok(&["task", "create", "jobs", "add a test"]);
+    let t = e.post(&["task", "create", "jobs", "add a test"]);
     e.ok(&[
         "--as",
         "w",
@@ -179,7 +179,7 @@ fn claude_json_output_gives_usage_and_a_readable_result() {
     );
 
     // Under a fleet, the catalog's model name wins and the agent's is kept.
-    let t2 = e.ok(&["task", "create", "jobs", "again"]);
+    let t2 = e.post(&["task", "create", "jobs", "again"]);
     let o = e
         .cmd()
         .env("CORK_MODEL", "sonnet")
@@ -206,7 +206,7 @@ fn claude_json_output_gives_usage_and_a_readable_result() {
 
     // A parser that finds nothing changes nothing: the task completes with
     // its stdout, and the reply says the usage is empty.
-    let t3 = e.ok(&["task", "create", "jobs", "plain"]);
+    let t3 = e.post(&["task", "create", "jobs", "plain"]);
     e.ok(&[
         "--as",
         "w",
@@ -231,7 +231,7 @@ fn claude_json_output_gives_usage_and_a_readable_result() {
 #[test]
 fn a_broken_usage_file_changes_nothing_about_settling() {
     let e = Env::new();
-    let t = e.ok(&["task", "create", "jobs", "do it"]);
+    let t = e.post(&["task", "create", "jobs", "do it"]);
     e.ok(&[
         "--as",
         "w",
@@ -248,7 +248,7 @@ fn a_broken_usage_file_changes_nothing_about_settling() {
     assert!(usage_replies(&e, &t).is_empty());
 
     // No usage file and no parser: no reply at all.
-    let t = e.ok(&["task", "create", "jobs", "quiet"]);
+    let t = e.post(&["task", "create", "jobs", "quiet"]);
     e.ok(&["--as", "w", "task", "run", &t, "--", "true"]);
     assert!(usage_replies(&e, &t).is_empty());
 }

@@ -61,7 +61,7 @@ fn stats_charge_escalations_to_the_start_and_count_killed_attempts() {
     let models = models.to_str().unwrap();
 
     // A: haiku fails; B, its escalated retry, sonnet completes.
-    let a = e.ok(&["task", "create", "jobs", "fix the bug"]);
+    let a = e.post(&["task", "create", "jobs", "fix the bug"]);
     assert_eq!(
         run_as(
             &e,
@@ -72,7 +72,7 @@ fn stats_charge_escalations_to_the_start_and_count_killed_attempts() {
         ),
         8
     );
-    let b = e.ok(&[
+    let b = e.post(&[
         "task",
         "create",
         "jobs",
@@ -84,7 +84,7 @@ fn stats_charge_escalations_to_the_start_and_count_killed_attempts() {
 
     // C: the first wrapper is killed with kill -9, so its usage is lost;
     // haiku then completes it.
-    let c = e.ok(&["task", "create", "jobs", "crash me", "--lease", "1s"]);
+    let c = e.post(&["task", "create", "jobs", "crash me", "--lease", "1s"]);
     let pid_file = e.home().join("pid");
     let mut w = e
         .cmd()
@@ -158,10 +158,11 @@ fn stats_charge_escalations_to_the_start_and_count_killed_attempts() {
 
     // The text report says the cost is a lower bound.
     let text = e.ok(&["board", "stats", "--models", models]);
-    assert!(text.contains("1 attempts have unknown usage"), "{text}");
+    assert!(text.contains("1 attempt reported no usage"), "{text}");
     assert!(
-        text.lines()
-            .any(|l| l.starts_with("haiku") && l.contains("sonnet") && l.contains("$0.60")),
+        text.lines().any(|l| l.trim_start().starts_with("haiku")
+            && l.contains("sonnet")
+            && l.contains("$0.60")),
         "{text}"
     );
     let csv = e.ok(&["board", "stats", "--by", "pool", "--csv"]);
