@@ -8,6 +8,7 @@ use crate::usage::{self, Parser};
 use cork_api::{ClaimOut, ClaimOutcome, ClaimReq, PostMessage, SettleReq};
 use cork_client::home::{Connect, reconnect};
 use cork_client::{Client, ClientError};
+use cork_core::task::TaskState;
 use serde_json::Value;
 use std::process::ExitStatus;
 use std::sync::{Arc, Mutex};
@@ -476,8 +477,54 @@ async fn run_one(
             code
         }
     };
+    if let Some(p) = &place {
+        tidy_after(client, &o.home, p, &task.channel).await;
+    }
     let _ = std::fs::remove_dir_all(&dir);
     code
+}
+
+/// Once nothing in the task's channel is open any more, tidy the project's
+/// copies and the branches whose work another branch holds (26.5). Best
+/// effort: tidying never changes how the run ends.
+async fn tidy_after(
+    client: &Client,
+    home: &std::path::Path,
+    place: &crate::projects::Place,
+    channel: &str,
+) {
+    let Ok(tasks) = crate::watch::tasks(client, channel, None).await else {
+        return;
+    };
+    let open = tasks.iter().any(|t| {
+        matches!(
+            t.state,
+            TaskState::Waiting | TaskState::Ready | TaskState::Claimed | TaskState::Blocked
+        )
+    });
+    if open {
+        return;
+    }
+    let settled: Vec<crate::projects::Settled> = tasks
+        .into_iter()
+        .map(|t| crate::projects::Settled {
+            completed: t.state == TaskState::Completed,
+            id: t.id,
+        })
+        .collect();
+    let (home, project, folder) = (
+        home.to_path_buf(),
+        place.project.clone(),
+        place.folder.clone(),
+    );
+    let done = tokio::task::spawn_blocking(move || {
+        crate::projects::tidy(&home, &project, &folder, &settled)
+    })
+    .await
+    .unwrap_or_default();
+    for d in done {
+        eprintln!("cork: tidied {channel}: {d}");
+    }
 }
 
 /// Posts the attempt's usage reply (18.2) just before the wrapper settles.
