@@ -32,7 +32,7 @@ Cork looks for models in this order:
 2. The catalog named by a fleet file given with `--config FILE` or `CORK_WORKERS`.
 3. The files a folder can see (HANDOFF 24.4): the project's `cork.toml`, the files it includes, `~/.config/cork/teams.toml` and the files that includes, then `~/.config/cork/models.toml`. Any of them may hold `[model.*]`, `[keywords]` and `[aliases]`. A model comes from the first file that has it; keywords and aliases are merged, and one defined twice with different text is refused.
 
-`cork init` writes `teams.toml` and `models.toml` in `~/.config/cork`. Its default team, `dummy`, runs free pretend workers as soon as it is written; `mixed` is a Sonnet lead with Sonnet and Haiku workers.
+`cork init` writes `teams.toml` and `models.toml` in `~/.config/cork`. Its default team, `dummy`, runs free pretend workers as soon as it is written; `mixed` is Sonnet and Haiku workers.
 
 Rules the catalog enforces:
 
@@ -104,11 +104,6 @@ max_workers = 10           # cap for this machine, across every running team
 [team.mixed]
 max_workers = 8            # cap for this team (default 16)
 
-[team.mixed.pool.lead]
-model = "opus"
-select = "features/"       # this project's features: only the lead takes them
-count = 1
-
 [team.mixed.pool.sonnet]
 model = "sonnet"           # select = "work/" is the default
 count = 2
@@ -146,9 +141,9 @@ default = "shop-special"                  # this folder's team
 # name = "shop"                           # only to change the project's name from the folder's
 include = ["~/teams/frontend.toml"]       # more team files, from any folder
 
-[team.shop-special.pool.lead]
-model = "opus"
-select = "features/"
+[team.shop-special.pool.sonnet]
+model = "sonnet"
+count = 4
 ```
 
 `cork init --here` writes a starter `cork.toml`. The machine cap is only read from the home `teams.toml`; a project cannot raise it.
@@ -229,32 +224,13 @@ Every write uses an idempotency key made from the old id, so running it again af
 - no model covers the new needs, or
 - the work was already escalated `--max` times (default 2).
 
-## Leading a feature
+## Who leads
 
-A lead is one more pool in the team, on the strongest model, selecting the project's features (`select = "features/"`). Worker pools never select features, so only the lead takes them. Cork checks this when a team loads: a pool that could match `features` is refused unless its `select` names it (it is the lead) or excludes it. The error names the exclusion to add:
+A team has no lead pool (HANDOFF 25). Workers take tasks from the project's channels; whoever is active (a person, a Claude Code session, any agent) leads: plans, posts tasks to `<project>/work`, follows them and answers questions. See `cork skill lead`.
 
-```toml
-[team.mixed.pool.general]
-model = "sonnet"
-select = ["**", "!features/"]   # everything in the project except features
+A pool left over from an older config that selects `features/` still loads, with a warning to remove it. A pool with `skill = "lead"` is refused.
 
-[team.mixed.pool.lead]
-model = "opus"
-select = "features/"
-count = 1
-lease = "30m"
-# skill = "lead" is the default for the pool on features
-```
-
-The lead creates its children in `$CORK_PROJECT/work`.
-
-The lead runs its model's usual command, the same one workers run. Only the skill differs: `cork tasks run` hands each agent its pool's skill as `$CORK_SKILL`, and the command pastes it in with `--append-system-prompt "$(cat "$CORK_SKILL")"` (see Skills below).
-
-```bash
-cork tasks create features "<brief>" --label kind=feature
-```
-
-The lead links children to the feature with plain labels (`parent=<feature id>`), and creates them under keys `<feature>-<n>`, so a restarted lead duplicates nothing. See [skills/cork-lead/SKILL.md](../skills/cork-lead/SKILL.md), and [lead-experiment.md](lead-experiment.md) for how it will be measured.
+When a task that waited on others starts, its copy of the folder already has their branches merged in (HANDOFF 26.5). A branch that clashes is left out and named in `$CORK_UNMERGED`, for the worker to merge.
 
 ## Skills
 
@@ -262,17 +238,16 @@ Every agent gets its skill the same way (HANDOFF 22). A pool names it:
 
 | `skill =` | Default for | What it teaches |
 | --- | --- | --- |
-| `worker` | every pool not on `features/` | doing one task |
-| `lead` | the pool on `features/` | leading a feature |
-| `client` | never a default | handing work to Cork from outside |
+| `worker` | every pool | doing one task |
+| `lead` | never a pool's | leading a channel, for whichever tool is active |
 
-`cork tasks run` writes the pool's skill, from the `cork` binary, to a file and sets `$CORK_SKILL` to its path (and `$CORK_SKILL_NAME`). So one command per model serves workers and leads:
+`cork tasks run` writes the pool's skill, from the `cork` binary, to a file and sets `$CORK_SKILL` to its path (and `$CORK_SKILL_NAME`). So every pool runs one command per model:
 
 ```toml
 [model.sonnet]
 command = ["sh", "-c", '''exec claude -p 'Follow the Cork skill in your system prompt. Your task is in $CORK_TASK_TEXT.' --model {model} --output-format json --append-system-prompt "$(cat "$CORK_SKILL")"''']
 ```
 
-For tools outside the fleet, the same text is at `cork skill <name>`, `http://localhost:<port>/skills/<name>`, and `http://localhost:<port>/llms.txt`. `cork skill install client` puts the client skill in `~/.claude/skills/`, so your everyday Claude Code knows how to hand a PRD to Cork.
+For tools outside the fleet, the same text is at `cork skill <name>`, `http://localhost:<port>/skills/<name>`, and `http://localhost:<port>/llms.txt`. `cork skill install lead` puts the lead skill in `~/.claude/skills/`, so your everyday Claude Code knows how to lead work on Cork.
 
 A config written before this reads `cork-skill.md` or `skills/cork-lead/SKILL.md` from a path. `cork team up` warns about it: replace the path with `"$CORK_SKILL"`, or run `cork init --force`.

@@ -215,7 +215,7 @@ pub async fn up(home: &Path, name: Option<&str>, detach: bool) -> Result<i32, Cl
         return Ok(0);
     }
 
-    for w in loaded.fleet.old_skill_files() {
+    for w in loaded.fleet.warnings() {
         eprintln!("cork team: warning: {w}");
     }
     let exe = std::env::current_exe().map_err(internal)?;

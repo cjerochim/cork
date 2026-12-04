@@ -631,7 +631,7 @@ keywords = ["typescript", "large-context", "docs"]
 
 #[test]
 fn escalation_scenario_retries_one_tier_up_from_the_old_branch() {
-    // 16.8 item 8, scripted with fake workers and a fake lead.
+    // 16.8 item 8, scripted with fake workers and a lead (whoever is active).
     let e = Env::new();
     let f = Fleet::up(
         &e,
@@ -645,13 +645,8 @@ fn escalation_scenario_retries_one_tier_up_from_the_old_branch() {
     f.ctl(&e, &["reload"]);
     let cfg = f.config.to_str().unwrap().to_string();
 
-    // 1. The plan: a feature, and a child on the cheapest model.
-    let feature = create(
-        &e,
-        "features",
-        "Importer handles big files",
-        &["--label", "kind=feature"],
-    );
+    // 1. The plan: a parent note, and a child on the cheapest model.
+    let feature = create(&e, "plans", "Importer handles big files", &[]);
     let parent = format!("parent={feature}");
     let old = create(
         &e,
@@ -666,7 +661,7 @@ fn escalation_scenario_retries_one_tier_up_from_the_old_branch() {
             "1",
         ],
     );
-    // 2. The struggle: the lead waits on the feature's children.
+    // 2. The struggle: the lead waits on the plan's children.
     let o = e.expect(
         0,
         &[
@@ -703,7 +698,7 @@ fn escalation_scenario_retries_one_tier_up_from_the_old_branch() {
         .unwrap();
     assert_eq!(cheapest["model"], "sonnet");
     assert_eq!(m["choice"]["pool"], "mid");
-    // 4. The handover, twice, as a lead restarted mid-escalation would.
+    // 4. The handover, twice, as a lead that lost its place would.
     let first = e.json(&[
         "tasks",
         "escalate",
@@ -764,74 +759,6 @@ fn escalating_a_ready_task_cancels_it() {
     assert_eq!(e.state(&old), "canceled");
     let t = e.json(&["tasks", "show", &old]);
     assert_eq!(t["task"]["replaced_by"], r["retry"]);
-}
-
-/// A fake lead: plans three children under idempotency keys, sleeps on its
-/// first attempt (to be killed), then waits for its children and reports.
-const FAKE_LEAD: &str = r#"#!/bin/sh
-F=$CORK_TASK
-for n in 1 2 3; do
-  cork --idempotency-key "$F-$n" tasks create work "child $n of $F" --label parent=$F >/dev/null || exit 1
-done
-[ "$CORK_ATTEMPT" = 1 ] && sleep 30
-while [ "$(cork tasks list --label parent=$F | grep -vc completed)" != 0 ]; do
-  cork wait work/ --label parent=$F --type TaskCompleted --timeout 2s >/dev/null
-done
-echo "rollup: $(cork tasks list --label parent=$F | grep -c completed) completed"
-"#;
-
-#[test]
-fn the_lead_pool_takes_features_and_a_restarted_lead_duplicates_nothing() {
-    // 17.6 items 2 and 3.
-    let e = Env::new();
-    let lead = e.home().join("lead.sh");
-    std::fs::write(&lead, FAKE_LEAD).unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&lead, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    let f = Fleet::up(
-        &e,
-        "f",
-        &format!(
-            "[pool.w]\nmodel = \"haiku\"\nselect = \"work/\"\ncount = 2\n\
-             [pool.lead]\nmodel = \"opus\"\nselect = \"features/\"\ncount = 1\nlease = \"2s\"\ncommand = [\"{}\"]\n",
-            lead.display()
-        ),
-    );
-    let feature = create(&e, "features", "Ship it", &["--label", "kind=feature"]);
-    let parent = format!("parent={feature}");
-    until("the plan", Duration::from_secs(10), || {
-        e.json(&["tasks", "list", "--label", &parent])["tasks"]
-            .as_array()
-            .unwrap()
-            .len()
-            == 3
-    });
-    // Kill the lead mid-feature.
-    let p = f.pool(&e, "lead");
-    let pid = p["workers"][0]["pid"].as_i64().unwrap();
-    unsafe {
-        libc::kill(pid as i32, libc::SIGKILL);
-    }
-    e.wait_state(&feature, "completed", Duration::from_secs(30));
-    let kids = e.json(&["tasks", "list", "--label", &parent]);
-    assert_eq!(kids["tasks"].as_array().unwrap().len(), 3, "no duplicates");
-    let t = e.json(&["tasks", "show", &feature]);
-    assert_eq!(
-        t["task"]["result"].as_str().unwrap().trim(),
-        "rollup: 3 completed"
-    );
-    // Only the lead pool ever claimed the feature; workers took the children.
-    for c in claimers(&history(&e, &feature)) {
-        assert!(c.starts_with("f-lead-"), "{c} took the feature");
-    }
-    for k in kids["tasks"].as_array().unwrap() {
-        let id = k["id"].as_str().unwrap();
-        for c in claimers(&history(&e, id)) {
-            assert!(c.starts_with("f-w-"), "{c} took a child");
-        }
-    }
 }
 
 #[test]
@@ -907,18 +834,18 @@ fn the_supervisor_serves_metrics_with_the_usage_its_workers_report() {
     drop(f);
 }
 
-/// HANDOFF 19.10 item 5: pattern pools route, the lead keeps features to
-/// itself, `status` and `reload` report overlaps, `match` names the pattern.
+/// HANDOFF 19.10 item 5: pattern pools route, exclusions keep a pool off a
+/// subtree, `status` and `reload` report overlaps, `match` names the pattern.
 #[test]
 fn pattern_pools_route_report_overlaps_and_explain() {
     let e = Env::new();
     let pools = "[pool.tests]\nmodel = \"haiku\"\nselect = \"work/*/tests\"\n\
-                 [pool.general]\nmodel = \"sonnet\"\nselect = [\"**\", \"!features/\", \"!*/features/\"]\n\
-                 [pool.lead]\nmodel = \"opus\"\nselect = \"features/\"\n";
+                 [pool.general]\nmodel = \"sonnet\"\nselect = [\"**\", \"!docs/\"]\n\
+                 [pool.docs]\nmodel = \"opus\"\nselect = \"docs/\"\n";
     let f = Fleet::up(&e, "pat", pools);
     let t = create(&e, "work/api/tests", "test it", &[]);
     let g = create(&e, "work/app", "build it", &[]);
-    let l = create(&e, "features/login", "plan it", &[]);
+    let l = create(&e, "docs/login", "write it", &[]);
     for (id, who) in [(&t, "haiku"), (&g, "sonnet"), (&l, "opus")] {
         e.wait_state(id, "completed", Duration::from_secs(15));
         let r = e.json(&["tasks", "show", id])["task"]["result"].clone();
@@ -938,7 +865,7 @@ fn pattern_pools_route_report_overlaps_and_explain() {
     );
     let text = e.ok(&["workers", "status", "--fleet", "pat"]);
     assert!(text.contains("tests wins (cheaper)"), "{text}");
-    assert!(text.contains("on **,!features/"), "{text}");
+    assert!(text.contains("on **,!docs/"), "{text}");
     let msg = f.ctl(&e, &["reload"]);
     assert!(msg.contains("general and tests overlap"), "{msg}");
 
@@ -957,35 +884,23 @@ fn pattern_pools_route_report_overlaps_and_explain() {
         "{out}"
     );
     assert!(
-        out.contains("pool lead (opus): does not select work/api/tests (features/ only)"),
+        out.contains("pool docs (opus): does not select work/api/tests (docs/ only)"),
         "{out}"
     );
     let out = e.ok(&[
         "workers",
         "match",
         "--channel",
-        "features/x",
+        "docs/x",
         "--needs",
         "rust",
         &cfg,
     ]);
     assert!(
-        out.contains("pool general (sonnet): does not select features/x (excluded by !features/)"),
+        out.contains("pool general (sonnet): does not select docs/x (excluded by !docs/)"),
         "{out}"
     );
-    assert!(out.contains("gives it to pool lead (opus)"), "{out}");
-
-    // A non-lead pool that could take features is refused.
-    let bad = e.home().join("bad.toml");
-    std::fs::write(
-        &bad,
-        "[fleet]\nname = \"bad\"\nmodels = \"models.toml\"\n[pool.any]\nmodel = \"haiku\"\nselect = \"**\"\n",
-    )
-    .unwrap();
-    let o = e.run(&["workers", "up", "--config", bad.to_str().unwrap()]);
-    assert!(!o.status.success());
-    let err = String::from_utf8_lossy(&o.stderr);
-    assert!(err.contains("only the lead pool takes"), "{err}");
+    assert!(out.contains("gives it to pool docs (opus)"), "{out}");
 }
 
 /// The roster messages the fleet posted to `cork/fleet`, oldest first.

@@ -38,7 +38,7 @@ async fn skills_are_served_without_a_token() {
     }
     let r = get(&d, "/skills/leader", None).send().await.unwrap();
     assert_eq!(r.status(), 404);
-    assert!(r.text().await.unwrap().contains("worker, lead, client"));
+    assert!(r.text().await.unwrap().contains("worker, lead"));
 }
 
 #[tokio::test]
@@ -48,7 +48,7 @@ async fn llms_txt_links_the_skills_on_the_callers_address() {
     assert_eq!(r.status(), 200);
     let t = r.text().await.unwrap();
     let base = format!("http://127.0.0.1:{}", d.port);
-    for s in ["worker", "lead", "client"] {
+    for s in ["worker", "lead"] {
         assert!(t.contains(&format!("{base}/skills/{s}")), "{t}");
     }
 }

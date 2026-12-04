@@ -41,8 +41,8 @@ pub struct RunOpts {
     pub json: bool,
     /// Read usage from the command's output with this parser (18.2).
     pub usage: Option<Parser>,
-    /// The built-in skill to hand over as `$CORK_SKILL` (22). `None`: `lead`
-    /// for a task in `features/`, else `worker`.
+    /// The built-in skill to hand over as `$CORK_SKILL` (22). `None`:
+    /// `worker`.
     pub skill: Option<String>,
     /// Cork's home, where the projects and their copies are (23).
     pub home: std::path::PathBuf,
@@ -209,12 +209,8 @@ async fn run_one(
     let _ = std::fs::write(&result_file, b"");
     let usage_file = dir.join("usage.json");
     // The skill, from the binary: every agent gets it the same way (22).
-    let skill = cork_core::skills::get(
-        o.skill
-            .as_deref()
-            .unwrap_or_else(|| cork_core::skills::default_for_channel(&task.channel)),
-    )
-    .expect("skill name checked when parsing the command line");
+    let skill = cork_core::skills::get(o.skill.as_deref().unwrap_or(cork_core::skills::WORKER))
+        .expect("skill name checked when parsing the command line");
     let skill_file = dir.join("SKILL.md");
     let _ = std::fs::write(&skill_file, skill.text);
     let previous = if attempt > 1 {
@@ -251,8 +247,10 @@ async fn run_one(
         Ok(None) => None,
         Ok(Some((project, folder))) => {
             let (home, id) = (o.home.clone(), task.id.clone());
+            // The copy starts with the work of the tasks it waited on (26.5).
+            let deps: Vec<String> = c.dependencies.iter().map(|d| d.head.clone()).collect();
             match tokio::task::spawn_blocking(move || {
-                crate::projects::prepare(&home, &project, &folder, &id, attempt)
+                crate::projects::prepare(&home, &project, &folder, &id, attempt, &deps)
             })
             .await
             .unwrap_or_else(|e| Err(e.to_string()))
@@ -285,6 +283,9 @@ async fn run_one(
         cmd.current_dir(&p.cwd)
             .env("CORK_PROJECT", &p.project)
             .env("CORK_FOLDER", &p.folder);
+        if !p.unmerged.is_empty() {
+            cmd.env("CORK_UNMERGED", p.unmerged.join(" "));
+        }
     }
     if let Some(p) = &previous {
         cmd.env("CORK_PREVIOUS", p);

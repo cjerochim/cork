@@ -78,7 +78,7 @@ enum Cmd {
     Skill {
         #[command(subcommand)]
         action: Option<SkillCmd>,
-        /// `worker`, `lead` or `client`. Without it, list the skills.
+        /// `worker` or `lead`. Without it, list the skills.
         name: Option<String>,
     },
     /// Run the daemon: in the foreground, or with --detach in the background.
@@ -352,7 +352,7 @@ struct MsgArgs {
 #[derive(Subcommand)]
 enum TaskCmd {
     List {
-        /// Channel patterns: `work`, `work/`, `'work/*/tests,docs/'`, `'**,!features/'`.
+        /// Channel patterns: `work`, `work/`, `'work/*/tests,docs/'`, `'**,!work/old/'`.
         /// Quote patterns with `*` so the shell leaves them alone.
         selector: Option<String>,
         #[arg(long)]
@@ -474,8 +474,7 @@ enum TaskCmd {
         /// still write usage to $CORK_USAGE.
         #[arg(long, value_name = "PARSER")]
         usage: Option<usage::Parser>,
-        /// The built-in skill to hand the command as $CORK_SKILL: `worker`,
-        /// `lead` or `client`. Default: `lead` for a task in features/, else
+        /// The built-in skill to hand the command as $CORK_SKILL. Default:
         /// `worker`.
         #[arg(long, value_parser = parse_skill)]
         skill: Option<String>,
@@ -499,7 +498,12 @@ fn skill_cmd(
     json: bool,
 ) -> Result<i32, ClientError> {
     use cork_core::skills;
-    let find = |n: &str| skills::get(n).ok_or_else(|| usage(parse_skill(n).unwrap_err()));
+    let find = |n: &str| {
+        if n == skills::CLIENT {
+            eprintln!("cork: the client skill is now the lead skill (`cork skill lead`)");
+        }
+        skills::get(n).ok_or_else(|| usage(parse_skill(n).unwrap_err()))
+    };
     match (action, name) {
         (Some(SkillCmd::Install { name, dir }), _) => {
             let skill = find(name)?;
@@ -1301,7 +1305,7 @@ async fn tasks(
             let (channel, filled) = projects::resolve_channel(&home, &client, &channel).await?;
             if filled && !json {
                 eprintln!("cork: posting to {channel}");
-            } else if !json && matches!(channel.split('/').next(), Some("features" | "work")) {
+            } else if !json && matches!(channel.split('/').next(), Some("work")) {
                 eprintln!(
                     "cork: {channel} belongs to no project, so no team will take it. Post from a \
                      project's folder (start its team there with `cork team up`), or name the \
