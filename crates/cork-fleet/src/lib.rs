@@ -8,6 +8,7 @@ pub mod catalog;
 pub mod config;
 pub mod escalation;
 pub mod routing;
+pub mod say;
 pub mod slots;
 pub mod supervisor;
 pub mod team;

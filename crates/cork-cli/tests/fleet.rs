@@ -72,7 +72,7 @@ impl Fleet {
         let child = e
             .cmd()
             .current_dir(&project)
-            .args(["team", "up", "--config"])
+            .args(["team", "up", "--foreground", "--config"])
             .arg(&config)
             .stdout(log.try_clone().unwrap())
             .stderr(log)
@@ -255,7 +255,7 @@ fn scale_down_loses_nothing() {
     until("5 busy workers", Duration::from_secs(10), || {
         busy(&f.pool(&e, "fast")) == 5
     });
-    assert_eq!(f.ctl(&e, &["scale", "fast", "1"]), "pool fast: 5 -> 1");
+    assert_eq!(f.ctl(&e, &["scale", "fast", "1"]), "✓ fast scaled 5 → 1");
     let p = f.pool(&e, "fast");
     assert_eq!(p["live"], 1);
     assert_eq!(p["draining"], 4);
@@ -372,6 +372,18 @@ fn routing_by_keyword_never_breaks_coverage_and_keeps_fifo() {
             .iter()
             .any(|u| u["task"] == raw.as_str() && u["unknown"][0] == "typscript")
     });
+    // FIFO is the order the supervisor hands tasks out, which its log says
+    // ("<worker> took <task>"). Two workers handed tasks in one round claim
+    // them at about the same moment, so the board's claim order can swap.
+    for (id, _) in &tasks {
+        e.wait_state(id, "completed", Duration::from_secs(30));
+    }
+    let log = std::fs::read_to_string(e.home().join("k.log")).unwrap();
+    let handed: Vec<&str> = log
+        .lines()
+        .filter_map(|l| l.split(" took ").nth(1))
+        .map(str::trim)
+        .collect();
     let mut claimed_by: BTreeMap<String, Vec<(u64, usize)>> = BTreeMap::new();
     for (n, (id, needs)) in tasks.iter().enumerate() {
         e.wait_state(id, "completed", Duration::from_secs(30));
@@ -386,12 +398,14 @@ fn routing_by_keyword_never_breaks_coverage_and_keeps_fifo() {
                 "{pool} took a task needing {k}"
             );
         }
-        let at = h.iter().find(|e| e["type"] == "TaskClaimed").unwrap()["position"]
-            .as_u64()
-            .unwrap();
+        let at = handed
+            .iter()
+            .position(|t| t == id)
+            .unwrap_or_else(|| panic!("{id} not handed out in the log:\n{log}"))
+            as u64;
         claimed_by.entry(pool).or_default().push((at, n));
     }
-    // Within each pool, tasks were claimed oldest first.
+    // Within each pool, tasks were handed out oldest first.
     for (pool, mut v) in claimed_by {
         v.sort();
         let order: Vec<usize> = v.iter().map(|(_, n)| *n).collect();
@@ -401,10 +415,7 @@ fn routing_by_keyword_never_breaks_coverage_and_keeps_fifo() {
     }
     assert_eq!(e.state(&raw), "ready");
     let text = e.ok(&["team", "status", "--fleet", "k"]);
-    assert!(
-        text.contains("unmatched: 1 ready tasks no pool covers"),
-        "{text}"
-    );
+    assert!(text.contains("1 ready task no pool takes"), "{text}");
 }
 
 #[test]
@@ -571,7 +582,7 @@ fn down_drains_and_down_now_releases() {
     let _x = Fleet::up(&e, "x", "");
     let o = e
         .cmd()
-        .args(["team", "up", "--config"])
+        .args(["team", "up", "--foreground", "--config"])
         .arg(e.home().join("x.toml"))
         .stdout(Stdio::null())
         .output()
@@ -871,7 +882,15 @@ fn pattern_pools_route_report_overlaps_and_explain() {
     );
     let text = e.ok(&["team", "status", "--fleet", "pat"]);
     assert!(text.contains("tests wins (cheaper)"), "{text}");
-    assert!(text.contains("on **,!docs/"), "{text}");
+    let s = e.json(&["team", "status", "--fleet", "pat"]);
+    assert!(
+        s["pools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["select"] == "**,!docs/"),
+        "{s}"
+    );
     let msg = f.ctl(&e, &["reload"]);
     assert!(msg.contains("general and tests overlap"), "{msg}");
 

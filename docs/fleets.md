@@ -153,7 +153,9 @@ count = 4
 
 ```bash
 cd ~/code/shop
-cork team up [name] [--detach]    # this folder's team; --detach logs to ~/.config/cork/teams/<project>.log
+cork team up [name]               # this folder's team, in the background; logs to ~/.config/cork/teams/<project>.log
+cork team up --foreground         # stay attached: live lines here, Ctrl-C drains, twice stops now
+cork team watch                   # the team's work, live; Ctrl-C stops watching, the team keeps going
 cork team status [--json]         # pools, workers and their tasks, the machine cap, unmatched tasks
 cork team scale haiku +2          # or -2, or 4; within min and max and max_workers
 cork team drain haiku             # finish current tasks, then stop the pool's workers

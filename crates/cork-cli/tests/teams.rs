@@ -98,7 +98,7 @@ fn up(e: &Env, dir: &Path, args: &[&str]) -> Child {
     let child = e
         .cmd()
         .current_dir(dir)
-        .args(["team", "up"])
+        .args(["team", "up", "--foreground"])
         .args(args)
         .stdout(log.try_clone().unwrap())
         .stderr(log)
@@ -326,7 +326,10 @@ fn teams_are_picked_by_name_project_first_and_edits_apply_while_running() {
     assert_eq!(s["pools"][0]["target"], 4);
     assert_eq!(s["pools"][0]["file_count"], 3);
     let text = ok_in(&e, &p, &["team", "status"]);
-    assert!(text.contains("file says 3, scaled by hand"), "{text}");
+    assert!(
+        text.contains("w scaled to 4 by hand (the file says 3)"),
+        "{text}"
+    );
 
     // An agent cannot change a team.
     let o = e

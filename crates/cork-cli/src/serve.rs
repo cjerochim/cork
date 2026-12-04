@@ -110,7 +110,7 @@ pub async fn serve(o: ServeOpts) -> Result<(), String> {
             .import(events)
             .await
             .map_err(|e| format!("import: {}", e.message))?;
-        eprintln!("cork: imported {n} events from {}", file.display());
+        cork_fleet::say::say(format!("imported {n} events from {}", file.display()));
     }
     let floor = store.max_at().await.map_err(|e| e.message)?;
     let canonical = std::fs::canonicalize(&o.db).unwrap_or(o.db.clone());
@@ -166,11 +166,11 @@ pub async fn serve(o: ServeOpts) -> Result<(), String> {
         hosts: HostPolicy::loopback(port),
         sessions: Default::default(),
     });
-    eprintln!(
-        "cork: serving {} on {}",
-        o.db.display(),
-        cork_client::home::display_url(&info.url)
-    );
+    cork_fleet::say::say(format!(
+        "board is up at {}, database {}",
+        cork_client::home::display_url(&info.url),
+        o.db.display()
+    ));
     let shutdown = async {
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
             .expect("signal");
@@ -178,7 +178,7 @@ pub async fn serve(o: ServeOpts) -> Result<(), String> {
             _ = term.recv() => {}
             _ = tokio::signal::ctrl_c() => {}
         }
-        eprintln!("cork: shutting down");
+        cork_fleet::say::say("board stopping");
     };
     let r = cork_server::serve(listener, app, shutdown).await;
     board.stop();

@@ -103,7 +103,7 @@ select = "features/"
     let f = std::fs::File::create(&log).unwrap();
     let mut fleet = e
         .cmd()
-        .args(["team", "up", "--config"])
+        .args(["team", "up", "--foreground", "--config"])
         .arg(&config)
         .stdout(f.try_clone().unwrap())
         .stderr(f)
@@ -151,7 +151,7 @@ fn an_old_skill_path_gets_a_warning() {
     let f = std::fs::File::create(&log).unwrap();
     let mut fleet = e
         .cmd()
-        .args(["team", "up", "--config"])
+        .args(["team", "up", "--foreground", "--config"])
         .arg(&config)
         .stdout(f.try_clone().unwrap())
         .stderr(f)

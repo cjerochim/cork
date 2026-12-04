@@ -31,6 +31,9 @@ pub enum Target {
     Board,
     /// A full channel name; the watch covers the channels under it too.
     Channel(String),
+    /// Every channel of a project (`team watch`); always `--forever`, and
+    /// never renews a lead's claim.
+    Project(String),
     Task(String),
 }
 
@@ -56,7 +59,7 @@ pub async fn watch(client: &Client, w: Watch) -> Result<i32, ClientError> {
     let mut cursor = w.after;
     let mut task = match &w.target {
         Target::Task(id) => Some(id.clone()),
-        Target::Channel(_) | Target::Board => None,
+        Target::Channel(_) | Target::Project(_) | Target::Board => None,
     };
     // Tasks whose trouble (a question, a failure) this watch has seen.
     let mut seen: HashSet<String> = HashSet::new();
@@ -98,7 +101,7 @@ pub async fn watch(client: &Client, w: Watch) -> Result<i32, ClientError> {
         }
         let verdict = match &w.target {
             Target::Channel(ch) => verdict(&channel_tasks(client, ch).await?, w.after, &seen),
-            Target::Board => continue,
+            Target::Board | Target::Project(_) => continue,
             Target::Task(_) => {
                 let id = task.clone().unwrap_or_default();
                 let head = head_of(client, &id).await?;
@@ -134,6 +137,7 @@ async fn read(
         (_, Some(id)) => vec![("thread", id.to_string())],
         (Target::Channel(ch), None) => vec![("channel", format!("{ch}/"))],
         (Target::Task(id), None) => vec![("thread", id.clone())],
+        (Target::Project(p), None) => vec![("channel", format!("{p}/"))],
         (Target::Board, None) => vec![("channel", "**".to_string())],
     };
     q.push(("after", after.to_string()));
@@ -269,6 +273,7 @@ fn finish(w: &Watch, code: i32, cursor: u64, tasks: &[Task]) -> Result<i32, Clie
         Target::Channel(ch) => format!("cork channel watch {ch} --after {cursor}"),
         Target::Task(id) => format!("cork task watch {id} --after {cursor}"),
         Target::Board => format!("cork board watch --after {cursor}"),
+        Target::Project(_) => "cork team watch".to_string(),
     };
     if w.json {
         let what = match code {
@@ -390,7 +395,7 @@ fn story(e: &EventOut) -> Option<String> {
         "LeaseRenewed" | "LeadRenewed" => return None,
         other => other.to_string(),
     };
-    Some(format!("{id}  {what}"))
+    Some(format!("{}  {id}  {what}", crate::out::clock(e.at)))
 }
 
 #[cfg(test)]

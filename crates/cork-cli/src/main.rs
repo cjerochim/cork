@@ -3,6 +3,7 @@
 mod daemon;
 mod escalate;
 mod init;
+mod out;
 mod projects;
 mod run;
 mod serve;
@@ -265,17 +266,27 @@ struct FleetPick {
 
 #[derive(Subcommand)]
 enum WorkersCmd {
-    /// Start this folder's team, in the foreground by default (24.5). With
-    /// no name, the folder's `default` team (its cork.toml, else home's).
+    /// Start this folder's team in the background and give the terminal
+    /// back (26.7). With no name, the folder's `default` team (its
+    /// cork.toml, else home's). `cork team watch` follows it.
     Up {
         /// The team to run. Running another team here swaps to it.
         name: Option<String>,
         /// Run a fleet file of the 16.2 shape as-is, instead of a team.
         #[arg(long, value_name = "FILE", conflicts_with = "name")]
         config: Option<PathBuf>,
-        /// Run in the background, logging to <home>/teams/<project>.log.
+        /// Stay attached: live lines here, Ctrl-C drains, twice stops now.
         #[arg(long)]
+        foreground: bool,
+        /// The default now; kept so older scripts still work.
+        #[arg(long, hide = true, conflicts_with = "foreground")]
         detach: bool,
+    },
+    /// Follow the team's work live. Ctrl-C stops watching; the team keeps
+    /// going.
+    Watch {
+        #[command(flatten)]
+        pick: FleetPick,
     },
     /// The teams this folder can use, where each is defined, and which
     /// folders run them.
@@ -564,7 +575,8 @@ async fn board_status(
         if code == 0 {
             let client = home::connect(&Connect::from_env(profile)).await?;
             let w = client.whoami().await?;
-            println!("you are {} on board {} ({})", w.actor, w.board, w.board_id);
+            println!();
+            out::facts(&[("You", w.actor), ("Board", w.board)]);
         }
         return Ok(code);
     }
@@ -866,7 +878,7 @@ async fn dispatch(cli: Cli) -> i32 {
     match main_inner(cli).await {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("cork: {e}");
+            out::complain(out::Mark::Fail, &e.message);
             e.exit_code()
         }
     }
@@ -961,18 +973,31 @@ async fn main_inner(cli: Cli) -> Result<i32, ClientError> {
             cmd:
                 WorkersCmd::Up {
                     config: Some(config),
-                    detach,
+                    foreground,
                     ..
                 },
-        } => return workers::up(&home, Some(config), *detach).await,
+        } => return workers::up(&home, Some(config), *foreground).await,
         Cmd::Team {
             cmd:
                 WorkersCmd::Up {
                     name,
                     config: None,
-                    detach,
+                    foreground,
+                    ..
                 },
-        } => return team::up(&home, name.as_deref(), *detach).await,
+        } => return team::up(&home, name.as_deref(), *foreground).await,
+        Cmd::Team {
+            cmd: WorkersCmd::Watch { pick },
+        } => {
+            return team::watch(
+                &home,
+                pick.project.as_deref(),
+                pick.fleet.as_deref(),
+                pick.config.as_deref(),
+                cli.json,
+            )
+            .await;
+        }
         Cmd::Team {
             cmd: WorkersCmd::List,
         } => return team::list(&home, cli.json),
@@ -1121,6 +1146,7 @@ async fn main_inner(cli: Cli) -> Result<i32, ClientError> {
                 WorkersCmd::Keywords { .. }
                 | WorkersCmd::Match { task_id: None, .. }
                 | WorkersCmd::Up { .. }
+                | WorkersCmd::Watch { .. }
                 | WorkersCmd::List
                 | WorkersCmd::Status { .. }
                 | WorkersCmd::Metrics { .. }

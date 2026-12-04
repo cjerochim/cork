@@ -2,6 +2,7 @@
 //! catalog for `tasks create --needs` (HANDOFF 16.3, 16.6). These read only
 //! the files and the board, so they work without a running fleet.
 
+use crate::out::{self, Mark};
 use cork_api::TaskOut;
 use cork_client::{Client, ClientError};
 use cork_fleet::routing::{TaskFacts, Verdict, channel_note, model_verdict, rank, verdict};
@@ -317,73 +318,77 @@ pub async fn matches(
 
 // ---------- the running fleet ----------
 
-/// `cork team up`: run the supervisor here, or in the background.
-pub async fn up(home: &Path, config: Option<&Path>, detach: bool) -> Result<i32, ClientError> {
+/// `cork team up --config FILE`: a fleet file's fleet, in the background
+/// unless `foreground` (26.7), the same way as a team.
+pub async fn up(home: &Path, config: Option<&Path>, foreground: bool) -> Result<i32, ClientError> {
+    let internal = |e: std::io::Error| ClientError::new("internal", e.to_string());
     let path = find_config(config).ok_or_else(|| {
         usage("no fleet file named: pass --config FILE, or start a team with `cork team up`")
     })?;
     let path =
         std::fs::canonicalize(&path).map_err(|e| usage(format!("{}: {e}", path.display())))?;
     let fleet = Fleet::load(&path).map_err(usage)?;
-    // Say which file it is, so a stray local one is obvious (23.3).
-    if !detach {
-        eprintln!("cork team: fleet {} from {}", fleet.name, path.display());
-    }
     for w in fleet.warnings() {
-        eprintln!("cork team: warning: {w}");
+        out::complain(Mark::Warn, &w);
     }
-    let exe = std::env::current_exe().map_err(|e| ClientError::new("internal", e.to_string()))?;
+    let exe = std::env::current_exe().map_err(internal)?;
     let sock = cork_fleet::supervisor::socket_path(home, &fleet.name);
-    if detach {
+    if !foreground {
+        if cork_fleet::supervisor::call(&sock, &json!({"op": "status"}))
+            .await
+            .is_ok()
+        {
+            return Err(usage(format!("fleet {} is already running", fleet.name)));
+        }
+        let mut steps = out::Steps::new(&format!("fleet {}", fleet.name));
+        steps.start("Starting the fleet");
         let dir = home.join("workers");
-        std::fs::create_dir_all(&dir).map_err(|e| ClientError::new("internal", e.to_string()))?;
+        std::fs::create_dir_all(&dir).map_err(internal)?;
         let log_path = dir.join(format!("{}.log", fleet.name));
         let log = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(&log_path)
-            .map_err(|e| ClientError::new("internal", e.to_string()))?;
+            .map_err(internal)?;
         let mut cmd = std::process::Command::new(&exe);
-        cmd.args(["workers", "up", "--config"])
+        cmd.args(["team", "up", "--foreground", "--config"])
             .arg(&path)
             .env("CORK_HOME", home)
+            .env("NO_COLOR", "1")
             .stdin(std::process::Stdio::null())
-            .stdout(
-                log.try_clone()
-                    .map_err(|e| ClientError::new("internal", e.to_string()))?,
-            )
+            .stdout(log.try_clone().map_err(internal)?)
             .stderr(log);
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
             cmd.process_group(0);
         }
-        let child = cmd
-            .spawn()
-            .map_err(|e| ClientError::new("internal", e.to_string()))?;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while std::time::Instant::now() < deadline {
-            if cork_fleet::supervisor::call(&sock, &json!({"op": "status"}))
-                .await
-                .is_ok()
-            {
-                println!(
-                    "fleet {} running as pid {}; log {}",
-                    fleet.name,
-                    child.id(),
-                    log_path.display()
-                );
-                return Ok(0);
+        let child = cmd.spawn().map_err(internal)?;
+        let Some(v) = crate::team::started(&sock, child, &mut steps).await else {
+            steps.failed();
+            return Err(ClientError::new(
+                "internal",
+                format!(
+                    "the fleet did not start; its log is {}",
+                    out::tilde(&log_path)
+                ),
+            ));
+        };
+        steps.finish();
+        print_up(&v, false);
+        return Ok(0);
+    }
+    {
+        let sock = sock.clone();
+        tokio::spawn(async move {
+            for _ in 0..200 {
+                if let Ok(v) = cork_fleet::supervisor::call(&sock, &json!({"op": "status"})).await {
+                    print_up(&v, true);
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        }
-        return Err(ClientError::new(
-            "internal",
-            format!(
-                "the fleet did not start within 10 s; see {}",
-                log_path.display()
-            ),
-        ));
+        });
     }
     let conn = cork_client::home::Connect::from_env(Some(fleet.name.clone()));
     cork_fleet::supervisor::run(cork_fleet::supervisor::Options {
@@ -395,6 +400,93 @@ pub async fn up(home: &Path, config: Option<&Path>, detach: bool) -> Result<i32,
     })
     .await
     .map_err(|e| ClientError::new("internal", e))
+}
+
+/// What a team or fleet is called in a headline.
+fn who(v: &Value) -> String {
+    let project = v["fleet"].as_str().unwrap_or("");
+    match v["team"]["name"].as_str() {
+        Some(t) => format!("{t} team for {project}"),
+        None => format!("fleet {project}"),
+    }
+}
+
+/// A pool's channels, read inside the team's project.
+fn takes(v: &Value, select: &str) -> String {
+    match (v["team"].is_object(), v["fleet"].as_str()) {
+        (true, Some(p)) => select
+            .split(',')
+            .map(|s| {
+                let s = s.trim();
+                let (bang, rest) = s.strip_prefix('!').map_or(("", s), |r| ("!", r));
+                let rest = rest.strip_prefix(&format!("{p}/")).unwrap_or(rest);
+                format!("{bang}{rest}")
+            })
+            .collect::<Vec<_>>()
+            .join(", "),
+        _ => select.to_string(),
+    }
+}
+
+/// The summary once a team is up (26.7).
+pub fn print_up(v: &Value, foreground: bool) {
+    let project = v["fleet"].as_str().unwrap_or("");
+    let head = match v["team"]["name"].as_str() {
+        Some(t) => format!("{t} team is up for {project}"),
+        None => format!("fleet {project} is up"),
+    };
+    let where_ = if foreground {
+        "running here"
+    } else {
+        "running in the background"
+    };
+    out::headline(Mark::Ok, &format!("{head}, {where_}"));
+    println!();
+    let pools: Vec<&Value> = v["pools"].as_array().into_iter().flatten().collect();
+    let sum = |k: &str| -> u64 { pools.iter().map(|p| p[k].as_u64().unwrap_or(0)).sum() };
+    let mut facts = vec![];
+    if let Some(f) = v["team"]["folder"].as_str() {
+        facts.push(("Folder", out::tilde(Path::new(f))));
+    }
+    let cap = v["team"]["machine_cap"]
+        .as_u64()
+        .map(|c| format!(" (machine cap {c})"))
+        .unwrap_or_default();
+    facts.push((
+        "Workers",
+        format!("{} of {}{cap}", sum("live"), sum("target")),
+    ));
+    out::facts(&facts);
+    println!();
+    let rows: Vec<Vec<String>> = pools
+        .iter()
+        .map(|p| {
+            let (live, target) = (
+                p["live"].as_u64().unwrap_or(0),
+                p["target"].as_u64().unwrap_or(0),
+            );
+            let max = p["max"].as_u64().unwrap_or(0);
+            let workers = if live != target {
+                format!("{live} of {target}")
+            } else if target == 0 && max > 0 {
+                format!("0 of {max}")
+            } else {
+                live.to_string()
+            };
+            vec![
+                p["pool"].as_str().unwrap_or("").to_string(),
+                p["model"].as_str().unwrap_or("").to_string(),
+                workers,
+                takes(v, p["select"].as_str().unwrap_or("")),
+            ]
+        })
+        .collect();
+    out::table(&["POOL", "MODEL", "WORKERS", "TAKES"], &rows);
+    println!();
+    out::facts(&crate::team::how_to(foreground));
+    if foreground {
+        println!();
+    }
 }
 
 /// The sockets of every running team and fleet on this machine.
@@ -413,7 +505,7 @@ fn all_sockets(home: &Path) -> Vec<PathBuf> {
 /// Which socket to talk to (24.5): `--fleet` (a fleet file's), `--project`,
 /// a named fleet file's, the team of the project you are in, else the only
 /// one running. `Ok(vec![..])` of several only for `status`.
-fn pick_sockets(
+pub fn pick_sockets(
     home: &Path,
     project: Option<&str>,
     fleet: Option<&str>,
@@ -498,7 +590,11 @@ pub async fn control(
             } else if req["op"] == "metrics" {
                 print!("{}", v["text"].as_str().unwrap_or(""));
             } else {
-                println!("{}", v["message"].as_str().unwrap_or("ok"));
+                let mut lines = v["message"].as_str().unwrap_or("ok").lines();
+                out::headline(Mark::Ok, lines.next().unwrap_or("ok"));
+                for l in lines {
+                    out::headline(Mark::Warn, l);
+                }
             }
         }
     }
@@ -506,110 +602,101 @@ pub async fn control(
 }
 
 fn print_status(v: &Value) {
-    let down = match v["shutting_down"].as_str() {
-        Some(s) => format!(", shutting down ({s})"),
-        None => String::new(),
-    };
-    match v["team"].as_object() {
-        Some(t) => {
-            println!(
-                "team {} for {} in {}, as {}, up {} s{down}",
-                t["name"].as_str().unwrap_or(""),
-                v["fleet"].as_str().unwrap_or(""),
-                t["folder"].as_str().unwrap_or(""),
-                v["person"].as_str().unwrap_or(""),
-                v["up_secs"]
-            );
-            if let Some(cap) = t["machine_cap"].as_u64() {
-                let waiting = t["waiting"].as_u64().unwrap_or(0);
-                let mut line = format!(
-                    "machine cap {cap}: {} slots in use",
-                    t["slots_in_use"].as_u64().unwrap_or(0)
-                );
-                if waiting > 0 {
-                    line.push_str(&format!("; {waiting} tasks waiting for a slot"));
-                }
-                println!("{line}");
-            }
-        }
-        None => println!(
-            "fleet {} as {}, up {} s{down}",
-            v["fleet"].as_str().unwrap_or(""),
-            v["person"].as_str().unwrap_or(""),
-            v["up_secs"]
-        ),
+    let up = out::ago(v["up_secs"].as_u64().unwrap_or(0));
+    out::headline(Mark::Running, &format!("{}, up {up}", who(v)));
+    if let Some(s) = v["shutting_down"].as_str() {
+        out::headline(Mark::Warn, &format!("shutting down ({s})"));
     }
-    for p in v["pools"].as_array().into_iter().flatten() {
-        let mut flags = vec![];
-        if p["paused"] == true {
-            flags.push(format!(
-                "PAUSED: {}",
-                p["last_error"].as_str().unwrap_or("")
-            ));
-        }
-        if p["removed"] == true {
-            flags.push("removed".into());
-        }
-        if p["autoscale"] == true {
-            flags.push("autoscale".into());
-        }
-        if v["team"].is_object() && p["file_count"] != p["target"] && p["removed"] != true {
-            flags.push(format!("file says {}, scaled by hand", p["file_count"]));
-        }
-        let flags = if flags.is_empty() {
-            String::new()
-        } else {
-            format!("  [{}]", flags.join("; "))
-        };
-        println!(
-            "pool {} ({}, tier {}) on {}: {}/{} workers (min {}, max {}), {} busy, {} idle, {} draining, {} restarts{flags}",
-            p["pool"].as_str().unwrap_or(""),
-            p["model"].as_str().unwrap_or(""),
-            p["tier"],
-            p["select"].as_str().unwrap_or(""),
-            p["live"],
-            p["target"],
-            p["min"],
-            p["max"],
-            p["busy"],
-            p["idle"],
-            p["draining"],
-            p["restarts"],
-        );
+    println!();
+    let pools: Vec<&Value> = v["pools"].as_array().into_iter().flatten().collect();
+    let sum = |k: &str| -> u64 { pools.iter().map(|p| p[k].as_u64().unwrap_or(0)).sum() };
+    let mut facts = vec![];
+    if let Some(f) = v["team"]["folder"].as_str() {
+        facts.push(("Folder", out::tilde(Path::new(f))));
+    }
+    let mut workers = format!("{} busy, {} idle", sum("busy"), sum("idle"));
+    if let Some(cap) = v["team"]["machine_cap"].as_u64() {
+        let used = v["team"]["slots_in_use"].as_u64().unwrap_or(0);
+        workers.push_str(&format!(" (machine cap {cap}, {used} in use)"));
+    }
+    facts.push(("Workers", workers));
+    let waiting = v["team"]["waiting"].as_u64().unwrap_or(0);
+    if waiting > 0 {
+        facts.push((
+            "Waiting",
+            format!("{} for a free slot", out::plural(waiting as usize, "task")),
+        ));
+    }
+    out::facts(&facts);
+    println!();
+
+    let mut rows = vec![];
+    for p in &pools {
         for w in p["workers"].as_array().into_iter().flatten() {
-            let what = match w["task"].as_str() {
-                Some(t) => format!("on {t}"),
+            let mut doing = match w["task"].as_str() {
+                Some(t) => t.to_string(),
                 None if w["backing_off"] == true => "backing off".into(),
                 None => "idle".into(),
             };
-            let d = if w["draining"] == true {
-                " (draining)"
-            } else {
-                ""
-            };
-            println!("  {}\t{what}{d}", w["profile"].as_str().unwrap_or(""));
+            if w["draining"] == true {
+                doing.push_str(" (draining)");
+            }
+            rows.push(vec![
+                w["profile"].as_str().unwrap_or("").to_string(),
+                p["model"].as_str().unwrap_or("").to_string(),
+                doing,
+            ]);
+        }
+    }
+    if rows.is_empty() {
+        println!("  No workers running.");
+    } else {
+        out::table(&["WORKER", "MODEL", "DOING"], &rows);
+    }
+
+    // Only what is not the usual gets a line of its own.
+    let mut notes = vec![];
+    for p in &pools {
+        let name = p["pool"].as_str().unwrap_or("");
+        if p["paused"] == true {
+            notes.push(format!(
+                "{name} paused after crashes: {}",
+                p["last_error"].as_str().unwrap_or("")
+            ));
+        }
+        if p["restarts"].as_u64().unwrap_or(0) > 0 {
+            notes.push(format!("{name} restarted {} times", p["restarts"]));
+        }
+        if v["team"].is_object() && p["file_count"] != p["target"] && p["removed"] != true {
+            notes.push(format!(
+                "{name} scaled to {} by hand (the file says {})",
+                p["target"], p["file_count"]
+            ));
+        }
+        if p["removed"] == true {
+            notes.push(format!(
+                "{name} is gone from the file; its workers finish, then stop"
+            ));
         }
     }
     for o in v["overlaps"].as_array().into_iter().flatten() {
-        println!("{}", o.as_str().unwrap_or(""));
+        notes.push(o.as_str().unwrap_or("").to_string());
     }
-    let un = v["unmatched"].as_array().cloned().unwrap_or_default();
-    if !un.is_empty() {
-        println!("unmatched: {} ready tasks no pool covers", un.len());
-        for u in un {
-            let needs: Vec<String> = u["needs"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .chain(u["unknown"].as_array().into_iter().flatten())
-                .filter_map(|x| x.as_str().map(String::from))
-                .collect();
-            println!(
-                "  {} in {} needs {}",
-                u["task"].as_str().unwrap_or(""),
-                u["channel"].as_str().unwrap_or(""),
-                needs.join(", ")
-            );
+    let un = v["unmatched"].as_array().map_or(0, Vec::len);
+    if un > 0 {
+        notes.push(format!(
+            "{} no pool takes (run `cork team match`)",
+            if un == 1 {
+                "1 ready task".to_string()
+            } else {
+                format!("{un} ready tasks")
+            }
+        ));
+    }
+    if !notes.is_empty() {
+        println!();
+        for n in notes {
+            out::headline(Mark::Warn, &n);
         }
     }
 }

@@ -69,11 +69,12 @@ Then, in each folder you want agents to work in:
 
 ```bash
 cd ~/cork-test                         # any folder; it need not be a git repo
-cork team up --detach                  # starts this folder's team: two dummy workers
+cork team up                           # starts this folder's team in the background: two dummy workers
 cork task create work "Say hello"      # posts to cork-test/work
 cork channel watch work                # follow it; exits when it is done
 cork board open                        # open the live board in your browser
 cork board stats                       # what it cost (made up, for dummies)
+cork team watch                        # the team at work, live; Ctrl-C stops watching, not the team
 ```
 
 `cork team down` (in the folder) and `cork board down` stop everything when you're done.
@@ -131,6 +132,10 @@ cork skill install lead         # save one where Claude Code finds it
 
 A running board also serves them at `/skills/<name>` and `/llms.txt`. In a team, every worker receives the worker skill as `$CORK_SKILL`.
 
+## How output reads
+
+Plain output is for reading; `--json` is for machines and has every detail. Each command leads with one line: `✓` worked, `!` a warning, `✗` failed, `●` running, `○` not running. Facts follow with their labels lined up, lists are small tables, and anything left running says how to watch and stop it. Colour and progress show only in a terminal, so logs and tools get plain lines.
+
 ## Commands at a glance
 
 Every command is `cork <thing> <verb>`. The things are the board, channels, tasks, teams and skills, and a verb means the same on each.
@@ -145,7 +150,7 @@ Every command is `cork <thing> <verb>`. The things are the board, channels, task
 | `cork channel watch` | Follow a channel. Exits 0 when all is done, 2 when a person is needed, 1 when a task failed. |
 | `cork task create` / `list` / `show` / `read` / `reply` | Post work, see it, read and add to a task's thread. |
 | `cork task claim` / `run` / `complete` / `fail` / `block` / `unblock` / `escalate` / `watch` | Take and settle tasks, retry one a tier up, follow one. |
-| `cork team up` / `down` / `status` / `scale` / ... | Start this folder's team, resize it, stop it; check keyword matches. |
+| `cork team up` / `watch` / `down` / `status` / `scale` / ... | Start this folder's team in the background (`--foreground` to stay attached), follow it live, stop it, resize it; check keyword matches. |
 | `cork skill list` / `show` / `install` | The agent skills. |
 
 Today's older names (`cork tasks`, `cork serve`, `cork read`, `cork wait`, ...) still work in 0.5 and say what replaced them. `cork post` is gone: talk happens on tasks.
