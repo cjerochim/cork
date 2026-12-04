@@ -9,6 +9,7 @@ mod serve;
 mod stats;
 mod team;
 mod usage;
+mod watch;
 mod workers;
 
 use clap::{ArgAction, Args, Parser, Subcommand};
@@ -356,6 +357,13 @@ struct MsgArgs {
 
 #[derive(Subcommand)]
 enum TaskCmd {
+    /// Follow one task, through any retries, and exit when you are needed:
+    /// 0 done, 2 it needs a person, 1 it failed, 124 timeout.
+    Watch {
+        id: String,
+        #[command(flatten)]
+        w: WatchArgs,
+    },
     List {
         /// Channel patterns: `work`, `work/`, `'work/*/tests,docs/'`, `'**,!features/'`.
         /// Quote patterns with `*` so the shell leaves them alone.
@@ -567,6 +575,40 @@ enum ChannelCmd {
     Release { channel: String },
     /// Channels, with who leads each.
     List,
+    /// Follow a channel and the channels under it, and exit when you are
+    /// needed: 0 all done, 2 a task needs a person, 1 a task failed, 124
+    /// timeout. Keeps your lead claim on the channel alive while it runs.
+    Watch {
+        channel: String,
+        #[command(flatten)]
+        w: WatchArgs,
+    },
+}
+
+#[derive(Args)]
+struct WatchArgs {
+    /// Start after this position, as the last watch printed: only what
+    /// happens after it counts. Default: from the start.
+    #[arg(long, default_value_t = 0)]
+    after: u64,
+    /// Give up after this long (exit 124).
+    #[arg(long, value_parser = parse_duration)]
+    timeout: Option<Duration>,
+    /// Never exit on your own; just tell the story.
+    #[arg(long, conflicts_with = "timeout")]
+    forever: bool,
+}
+
+impl WatchArgs {
+    fn watch(self, target: watch::Target, json: bool) -> watch::Watch {
+        watch::Watch {
+            target,
+            after: self.after,
+            timeout: self.timeout,
+            forever: self.forever,
+            json,
+        }
+    }
 }
 
 #[derive(Args)]
@@ -1239,6 +1281,9 @@ async fn tasks(
 ) -> Result<i32, ClientError> {
     let home = conn.home.clone();
     match cmd {
+        TaskCmd::Watch { id, w } => {
+            return watch::watch(&client, w.watch(watch::Target::Task(id), json)).await;
+        }
         TaskCmd::List {
             selector,
             state,
@@ -1670,6 +1715,10 @@ async fn channel_cmd(
         )
     };
     let (op, channel, body) = match cmd {
+        ChannelCmd::Watch { channel, w } => {
+            let channel = projects::fill_short(home, &channel)?;
+            return watch::watch(client, w.watch(watch::Target::Channel(channel), json)).await;
+        }
         ChannelCmd::List => {
             let v = client.get("/channels").await?;
             if json {

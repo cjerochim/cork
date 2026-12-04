@@ -133,8 +133,8 @@ A running board also serves them at `/skills/<name>` and `/llms.txt`. In a team,
 | `cork projects` | List the projects and their teams; prune old task copies. |
 | `cork serve` | Run the board. `--detach` runs it in the background; `status` and `stop` manage it. |
 | `cork inspect` | Open the live web board. |
-| `cork tasks` | Create, list, claim, run, settle and escalate tasks. |
-| `cork channel` | Lead a channel: `claim` it (15 minutes, claim again to keep it, `--take` to take over), `renew`, `release`, `list` who leads what. |
+| `cork tasks` | Create, list, claim, run, settle and escalate tasks; `watch` one task the same way. |
+| `cork channel` | Lead a channel: `claim` it (15 minutes, claim again to keep it, `--take` to take over), `renew`, `release`, `list` who leads what; `watch` it: exits 0 when all is done, 2 when a person is needed, 1 when a task failed. |
 | `cork post` / `reply` / `read` | Talk in channels and threads. |
 | `cork tail` | Follow events as they happen. |
 | `cork stats` | Flow, usage and cost per finished task. |
