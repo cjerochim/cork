@@ -366,6 +366,18 @@ fn routing_by_keyword_never_breaks_coverage_and_keeps_fifo() {
             .iter()
             .any(|u| u["task"] == raw.as_str() && u["unknown"][0] == "typscript")
     });
+    // FIFO is the order the supervisor hands tasks out, which its log says
+    // ("<worker> took <task>"). Two workers handed tasks in one round claim
+    // them at about the same moment, so the board's claim order can swap.
+    for (id, _) in &tasks {
+        e.wait_state(id, "completed", Duration::from_secs(30));
+    }
+    let log = std::fs::read_to_string(e.home().join("k.log")).unwrap();
+    let handed: Vec<&str> = log
+        .lines()
+        .filter_map(|l| l.split(" took ").nth(1))
+        .map(str::trim)
+        .collect();
     let mut claimed_by: BTreeMap<String, Vec<(u64, usize)>> = BTreeMap::new();
     for (n, (id, needs)) in tasks.iter().enumerate() {
         e.wait_state(id, "completed", Duration::from_secs(30));
@@ -380,12 +392,14 @@ fn routing_by_keyword_never_breaks_coverage_and_keeps_fifo() {
                 "{pool} took a task needing {k}"
             );
         }
-        let at = h.iter().find(|e| e["type"] == "TaskClaimed").unwrap()["position"]
-            .as_u64()
-            .unwrap();
+        let at = handed
+            .iter()
+            .position(|t| t == id)
+            .unwrap_or_else(|| panic!("{id} not handed out in the log:\n{log}"))
+            as u64;
         claimed_by.entry(pool).or_default().push((at, n));
     }
-    // Within each pool, tasks were claimed oldest first.
+    // Within each pool, tasks were handed out oldest first.
     for (pool, mut v) in claimed_by {
         v.sort();
         let order: Vec<usize> = v.iter().map(|(_, n)| *n).collect();
