@@ -35,8 +35,9 @@ one is the person saying "agents may spend money here". You may resize a
 running one (`cork team scale`).
 
 **Leading is a claim on the channel**, like a worker's claim on a task. Pass
-a name for your session with `--as`, such as `--as "claude chris-thread"`,
-and use it for every command. The claim lasts 15 minutes; `channel watch`
+a name for your session with `--as`, such as `--as claude-chris-thread`,
+and use it for every command. Names are letters, digits, `.`, `_` and `-`:
+no spaces. The claim lasts 15 minutes; `channel watch`
 keeps it alive while it runs, and `cork channel renew` or claiming again
 does too. If someone else leads, `claim` says who; take over with `--take`
 only when the person says so, or their claim has lapsed. When you are done,
