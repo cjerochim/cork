@@ -49,7 +49,11 @@ pub fn migrate(home: &Path) {
         .map(|f| home.join(f))
         .filter(|p| p.is_file())
         .collect();
-    if file.exists() || old.is_empty() {
+    if old.is_empty() {
+        return;
+    }
+    if file.exists() {
+        changed_since(&file, &old);
         return;
     }
     let names = old
@@ -64,6 +68,7 @@ pub fn migrate(home: &Path) {
                 out::complain(Mark::Ok, &format!("moved your settings into {where_}"));
                 eprintln!("  From {names}, which are left in place and no longer read.");
                 eprintln!();
+                lead_pools(&file);
                 return;
             }
             Err(e) => e.to_string(),
@@ -78,6 +83,52 @@ pub fn migrate(home: &Path) {
     eprintln!();
 }
 
+/// An old home file edited after the move is read by nobody: say so, each
+/// time, until the change is in `cork.toml` or the old file is gone.
+fn changed_since(file: &Path, old: &[PathBuf]) {
+    let at = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let Some(moved) = at(file) else { return };
+    for p in old {
+        if at(p).is_some_and(|t| t > moved) {
+            let name = p.file_name().unwrap_or_default().to_string_lossy();
+            out::warn(
+                &format!("{name} changed after your settings moved into cork.toml"),
+                Some(&format!(
+                    "Cork reads only {}. Copy the change there, then delete {name}.",
+                    out::tilde(file)
+                )),
+            );
+        }
+    }
+}
+
+/// Lead pools are gone since 0.5 (HANDOFF 25): whoever leads posts the
+/// tasks. A moved file that still has one says which, once, as it moves.
+fn lead_pools(file: &Path) {
+    let Ok(t) = std::fs::read_to_string(file)
+        .map_err(|e| e.to_string())
+        .and_then(|s| toml::from_str::<toml::Table>(&s).map_err(|e| e.to_string()))
+    else {
+        return;
+    };
+    let teams = t.get("team").and_then(|v| v.as_table());
+    for (team, v) in teams.into_iter().flatten() {
+        let pools = v.get("pool").and_then(|p| p.as_table());
+        for (pool, p) in pools.into_iter().flatten() {
+            let select = p.get("select").and_then(|s| s.as_str()).unwrap_or("");
+            if select.split(',').any(|s| s.trim().starts_with("features")) {
+                out::warn(
+                    &format!("team {team} has a lead pool, `{pool}`, taking {select}"),
+                    Some(
+                        "Since 0.5 you or your Claude session lead and post to work. \
+                         Remove the pool from cork.toml.",
+                    ),
+                );
+            }
+        }
+    }
+}
+
 /// The old home files as one `cork.toml`. Their text is kept, comments and
 /// all, when one after the other reads the same as the files merged; else
 /// the merged tables are written out. The first file wins a clash.
@@ -86,11 +137,15 @@ fn join_old(old: &[PathBuf]) -> Result<String, String> {
     let mut merged = toml::Table::new();
     for p in old {
         let text = std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?;
+        // Old command names, in comments and agent prompts, in today's words.
+        let text = text
+            .replace("cork tasks ", "cork task ")
+            .replace("`cork stats`", "`cork board stats`");
         let t: toml::Table = toml::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))?;
         merge_into(&mut merged, t);
         texts.push(text);
     }
-    let header = "# Cork's settings for this machine (HANDOFF 26.6): models and teams.\n\
+    let header = "# Cork's settings for this machine: teams and models.\n\
                   # A project's own cork.toml overrides these by name.\n\n";
     let joined = texts.join("\n");
     if toml::from_str::<toml::Table>(&joined).is_ok_and(|t| t == merged) {

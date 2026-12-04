@@ -12,24 +12,25 @@ use std::path::Path;
 /// from `$CORK_SKILL`, goes into the system prompt.
 const CLAUDE: &str = r#"exec claude -p 'You were started by `cork task run`. Follow the Cork skill in your system prompt. Your task is in $CORK_TASK_TEXT.' --model {model} --output-format json --max-budget-usd {BUDGET} --append-system-prompt "$(cat "$CORK_SKILL")" --allowedTools "Bash,Edit,Write,Read,Glob,Grep""#;
 
-const MODELS: &str = r#"# The models teams can run, and what each one is good at (HANDOFF 16).
+const MODELS: &str = r#"# The models teams can run, and what each one is good at.
 # Every field is explained; change what you like.
 
-# The words tasks can ask for: `cork task create work "..." --needs code`.
+# The words a task can ask for: `cork task create work "..." --needs code`.
 [keywords]
 general = "Any small job"
 code = "Writes and changes code"
 docs = "Prose: READMEs, guides, changelogs"
 
 # A pretend model: waits 2 s, then completes the task with a made-up cost of
-# $0.01. Free, for trying the fleet out.
+# $0.01. Free, for trying things out.
 [model.dummy]
 command = ["sh", "-c", '''sleep 2; echo "dummy did: $CORK_TASK_TEXT" > "$CORK_RESULT"; printf '{"cost_usd":0.01,"input_tokens":1000,"output_tokens":100,"turns":1}' > "$CORK_USAGE"''']
 tier = 1                 # 1 is the weakest; a model covers every tier up to its own
 cost = 0                 # relative cost: among pools that can take a task, the cheapest wins
 keywords = ["general", "code", "docs"]
 
-# Claude Code on Haiku. `{model}` becomes the model's name, here `haiku`.
+# Claude Code on Haiku. `{model}` becomes the section's name, here `haiku`;
+# write a full model id in its place to pin one.
 # --max-budget-usd caps what one task can spend. `cork task run` writes the
 # worker skill to a file and sets $CORK_SKILL; this command puts it in the
 # agent's system prompt.
@@ -49,21 +50,20 @@ cost = 3
 keywords = ["general", "code", "docs"]
 "#;
 
-const TEAMS: &str = r#"# Cork's settings for this machine (HANDOFF 26.6). Written by `cork init`.
+const TEAMS: &str = r#"# Cork's settings for this machine: teams first, then models. Written by `cork init`.
 # A project's own cork.toml overrides any team or model here by name.
 #
-# Teams (HANDOFF 24)
 # A team is a named mix of models. Start one inside a project's folder:
 #   cork team up            # the default team below
 #   cork team up mixed      # a team by name
-# It only takes that project's cards and only works in copies of its folder.
+# It only takes that project's tasks and works in copies of its folder.
 # Selects are read inside the project: "work/" is that project's work.
 # Edit a count while a team runs and it grows or shrinks by itself.
 
 default = "dummy"          # the team a folder gets when it names none
 max_workers = 8            # cap for this machine, across every running team
 
-# Free pretend workers, so you can watch cards flow before spending anything.
+# Free pretend workers, so you can watch tasks flow before spending anything.
 [team.dummy.pool.dummy]
 model = "dummy"            # select = "work/" is the default
 count = 2
@@ -71,6 +71,7 @@ count = 2
 # Real agents: a mix of Sonnet and Haiku workers. Whoever leads the
 # project's work (you, Claude, any agent) posts the tasks; see `cork skill show lead`.
 # To use it: `cork team up mixed`, or set default = "mixed" above.
+# A pool's `model` names a [model.<name>] section below.
 [team.mixed]
 max_workers = 6            # cap for this team
 
@@ -89,7 +90,7 @@ lease = "15m"
 max_runtime = "30m"
 "#;
 
-const HERE: &str = r#"# This project's Cork settings (HANDOFF 24.4). Written by `cork init --here`.
+const HERE: &str = r#"# This project's Cork settings. Written by `cork init --here`.
 # Commit it, and anyone who clones the project gets the same team.
 # Teams and models here win over ones of the same name in ~/.config/cork/cork.toml.
 
