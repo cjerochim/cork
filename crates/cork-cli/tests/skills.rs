@@ -163,6 +163,18 @@ fn an_old_skill_path_gets_a_warning() {
         text.contains("pool `a` reads its skill from a file"),
         "{text}"
     );
+    // The warning is printed before the control socket exists, so wait for
+    // the fleet to answer before stopping it, like the test above.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while e
+        .run(&["workers", "status", "--fleet", "old"])
+        .status
+        .code()
+        != Some(0)
+    {
+        assert!(Instant::now() < deadline, "fleet did not start");
+        std::thread::sleep(Duration::from_millis(100));
+    }
     e.ok(&["workers", "down", "--now", "--fleet", "old"]);
     wait_exit(&mut fleet, Duration::from_secs(15));
 }
