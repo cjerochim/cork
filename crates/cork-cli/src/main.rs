@@ -60,9 +60,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Write a starter teams.toml and models.toml in <home> (~/.config/cork),
-    /// defined once for every folder (24.3). With --here, a cork.toml for
-    /// this folder instead (24.4).
+    /// Write a starter cork.toml in <home> (~/.config/cork): models and
+    /// teams, defined once for every folder (26.6). With --here, a cork.toml
+    /// for this folder instead (24.4).
     Init {
         /// Write a cork.toml in this folder: its own team, kept with it.
         #[arg(long)]
@@ -241,10 +241,10 @@ struct StatsArgs {
 /// Where the model catalog and fleet config come from.
 #[derive(Args, Clone)]
 struct FleetFiles {
-    /// The model catalog (models.toml, or .json).
+    /// A model catalog file (TOML or JSON); default: the cork.toml models.
     #[arg(long, value_name = "FILE")]
     models: Option<PathBuf>,
-    /// The fleet config (workers.toml, or .json).
+    /// A fleet file of the 16.2 shape (TOML or JSON), for scripts and tests.
     #[arg(long, value_name = "FILE")]
     config: Option<PathBuf>,
 }

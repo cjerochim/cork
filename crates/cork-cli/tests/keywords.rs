@@ -16,7 +16,7 @@ fn fixture(name: &str) -> PathBuf {
 /// An env whose CORK_HOME holds the catalog, and a fleet config naming it.
 fn env_with_catalog(workers: Option<&str>) -> Env {
     let e = Env::new();
-    std::fs::copy(fixture("models.toml"), e.home().join("models.toml")).unwrap();
+    std::fs::copy(fixture("models.toml"), e.home().join("cork.toml")).unwrap();
     if let Some(w) = workers {
         // A fleet file is read only when named (24.12).
         let path = e.home().join("workers.toml");
@@ -29,7 +29,7 @@ fn env_with_catalog(workers: Option<&str>) -> Env {
 const WORKERS: &str = r#"
 [fleet]
 name = "dev"
-models = "models.toml"
+models = "cork.toml"
 
 [pool.strong]
 model = "opus"

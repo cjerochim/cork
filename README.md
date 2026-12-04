@@ -80,9 +80,11 @@ cork board stats                       # what it cost (made up, for dummies)
 
 **Projects.** A project is a folder, named after it: nothing to register. Its channels start with its name, such as `cork-test/work`: a channel's first part is its project. Name a channel in full and it works from anywhere. From inside the folder, `work` is short for it; outside any project's folder, `work` alone is refused, with the projects the board knows. One board shows every project, with a Projects list in its sidebar that says which team is working on each. Each task runs in its own copy of the folder, on its own branch (`cork/<task>/<attempt>`), so agents never write in your folder or over each other. Cork tidies up after itself: once nothing in a channel is open, it removes the copies, and deletes each finished branch whose work is already inside another finished branch. What is left is the branch to review (the last task's, when a plan ends with an integrate task) and the branches of failed tasks. If the folder is not a git repo, Cork runs `git init` in it the first time, with one commit, `cork: starting point`.
 
-**Teams.** A team is a named mix of models, defined once in `~/.config/cork/teams.toml`. `cork init` writes two: `dummy` (the default) and `mixed`, Sonnet and Haiku workers. `cork team up mixed` runs another team in a folder. A project can keep its own team in a `cork.toml` in its folder, or point at team files elsewhere with `include`; the project's wins. Edit a count while a team runs and it follows; `cork team scale haiku +2` is a quick change. `max_workers` at the top of `teams.toml` caps every running team together, for cost.
+**Settings.** One file name, `cork.toml`, at two levels. `~/.config/cork/cork.toml` is the default for the machine: its models and teams. A `cork.toml` in a project's folder overrides it by name, so a project can keep its own team or model. Coming from 0.4: the first run that finds the old `teams.toml` or `models.toml` and no `cork.toml` joins them into one, says so, and leaves the old files in place, unused.
 
-**Using real agents.** Run `cork team up mixed`, or set `default = "mixed"` in `~/.config/cork/teams.toml`. Each task is capped at a few dollars, and `cork board stats` shows the real cost.
+**Teams.** A team is a named mix of models, defined once in `~/.config/cork/cork.toml`. `cork init` writes two: `dummy` (the default) and `mixed`, Sonnet and Haiku workers. `cork team up mixed` runs another team in a folder. A project can keep its own team in its `cork.toml`, or point at team files elsewhere with `include`; the project's wins. Edit a count while a team runs and it follows; `cork team scale haiku +2` is a quick change. `max_workers` at the top of the home `cork.toml` caps every running team together, for cost.
+
+**Using real agents.** Run `cork team up mixed`, or set `default = "mixed"` in `~/.config/cork/cork.toml`. Each task is capped at a few dollars, and `cork board stats` shows the real cost.
 
 ## How it works
 
@@ -135,7 +137,7 @@ Every command is `cork <thing> <verb>`. The things are the board, channels, task
 
 | Command | What it does |
 | --- | --- |
-| `cork init` | Write starter `teams.toml` and `models.toml` to `~/.config/cork` (`--here`: a `cork.toml` for this folder). |
+| `cork init` | Write a starter `~/.config/cork/cork.toml`: models and teams (`--here`: a `cork.toml` for this folder). |
 | `cork board up` / `down` / `status` / `watch` | Start the board in the background (`--foreground` to stay attached), stop it, see whether it is up and who you are, follow everything live. |
 | `cork board open` / `stats` / `export` / `import` / `token` | The live web board; flow, usage and cost per finished task; the whole log as JSONL, and a new board from one; rotate the token. |
 | `cork channel list` / `show` | Channels, who leads each and how many tasks are open; one channel's tasks by state. |

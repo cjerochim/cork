@@ -78,7 +78,7 @@ impl std::fmt::Display for By {
     }
 }
 
-/// Dollars per million tokens, from `models.toml` (18.2).
+/// Dollars per million tokens, from the models' `price` (18.2).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Price {
     pub input: f64,
@@ -984,7 +984,7 @@ pub fn render_text(r: &Report) -> String {
                 format!(
                     "{v} from {}",
                     if k == "price" {
-                        "models.toml prices"
+                        "the model prices"
                     } else {
                         "the agent"
                     }

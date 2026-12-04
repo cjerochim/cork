@@ -10,9 +10,9 @@ use crate::projects::{self, Here};
 use cork_client::ClientError;
 use cork_fleet::Teams;
 use cork_fleet::supervisor::{self, Loaded, TeamRun, team_socket_path};
-use cork_fleet::team::HOME_FILE;
+use cork_fleet::team::{HOME_FILE, OLD_HOME_FILES};
 use serde_json::{Value, json};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 fn usage(msg: impl Into<String>) -> ClientError {
@@ -38,139 +38,73 @@ pub fn refused_for_agents(cmd: &WorkersCmd) -> bool {
         )
 }
 
-/// Move a 0.3.0 home to teams (24.13), once: the old fleet in
-/// `workers.toml` becomes the team `default` in `teams.toml`, and each
-/// folder in `projects.toml` gets the line to start its team. Nothing in a
-/// project folder is written.
+/// Move a 0.4 home to one `cork.toml` (26.6), once: the home `teams.toml`
+/// and `models.toml` are joined into `cork.toml`. The old files are left
+/// where they are, and no longer read.
 pub fn migrate(home: &Path) {
-    let teams = home.join(HOME_FILE);
-    let old = home.join("workers.toml");
-    if teams.exists() || !old.is_file() {
+    let file = home.join(HOME_FILE);
+    let old: Vec<PathBuf> = OLD_HOME_FILES
+        .iter()
+        .map(|f| home.join(f))
+        .filter(|p| p.is_file())
+        .collect();
+    if file.exists() || old.is_empty() {
         return;
     }
-    match convert(&old) {
-        Ok(text) => {
-            if let Err(e) = std::fs::write(&teams, text) {
-                eprintln!("cork: could not write {}: {e}", teams.display());
-                return;
-            }
-            eprintln!(
-                "cork: wrote {} from {}: your fleet is now the team `default`. \
-                 {} is no longer read.",
-                teams.display(),
-                old.display(),
-                old.display()
-            );
-        }
-        Err(e) => {
-            eprintln!(
-                "cork: could not turn {} into a team: {e}. Write {} by hand (`cork init` writes a starter).",
-                old.display(),
-                teams.display()
-            );
-            return;
-        }
-    }
-    let old_projects = projects::old_projects(home);
-    if !old_projects.is_empty() {
-        eprintln!("cork: projects are no longer added (24). Start each one's team in its folder:");
-        for (name, folder) in &old_projects {
-            eprintln!("  cd {} && cork team up", shell_path(folder));
-            let from_folder =
-                projects::slug(&folder.file_name().unwrap_or_default().to_string_lossy());
-            if from_folder != *name {
-                eprintln!(
-                    "    (and keep its name: add `name = \"{name}\"` to {})",
-                    folder.join(cork_fleet::team::PROJECT_FILE).display()
-                );
-            }
-        }
+    let names = old
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect::<Vec<_>>()
+        .join(" and ");
+    match join_old(&old) {
+        Ok(text) => match std::fs::write(&file, text) {
+            Ok(()) => eprintln!(
+                "cork: wrote {} from {names}. Cork reads only {} now; the old files are left in place, unused.",
+                file.display(),
+                file.display()
+            ),
+            Err(e) => eprintln!("cork: could not write {}: {e}", file.display()),
+        },
+        Err(e) => eprintln!(
+            "cork: could not join {names} into {}: {e}. Write it by hand (`cork init` writes a starter).",
+            file.display()
+        ),
     }
 }
 
-fn shell_path(p: &Path) -> String {
-    let s = p.display().to_string();
-    if s.chars()
-        .all(|c| c.is_ascii_alphanumeric() || "/._-~".contains(c))
-    {
-        s
-    } else {
-        format!("'{}'", s.replace('\'', "'\\''"))
+/// The old home files as one `cork.toml`. Their text is kept, comments and
+/// all, when one after the other reads the same as the files merged; else
+/// the merged tables are written out. The first file wins a clash.
+fn join_old(old: &[PathBuf]) -> Result<String, String> {
+    let mut texts = vec![];
+    let mut merged = toml::Table::new();
+    for p in old {
+        let text = std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?;
+        let t: toml::Table = toml::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))?;
+        merge_into(&mut merged, t);
+        texts.push(text);
     }
+    let header = "# Cork's settings for this machine (HANDOFF 26.6): models and teams.\n\
+                  # A project's own cork.toml overrides these by name.\n\n";
+    let joined = texts.join("\n");
+    if toml::from_str::<toml::Table>(&joined).is_ok_and(|t| t == merged) {
+        return Ok(format!("{header}{joined}"));
+    }
+    let body = toml::to_string(&merged).map_err(|e| e.to_string())?;
+    Ok(format!("{header}{body}"))
 }
 
-/// `workers.toml` of 23 as `teams.toml` of 24.
-fn convert(old: &Path) -> Result<String, String> {
-    let text = std::fs::read_to_string(old).map_err(|e| e.to_string())?;
-    let t: toml::Table = toml::from_str(&text).map_err(|e| e.to_string())?;
-    let fleet = t
-        .get("fleet")
-        .and_then(|f| f.as_table())
-        .cloned()
-        .unwrap_or_default();
-    let mut team = toml::Table::new();
-    let cap = fleet.get("max_workers").and_then(|v| v.as_integer());
-    if let Some(c) = cap {
-        team.insert("max_workers".into(), toml::Value::Integer(c));
-    }
-    if let Some(m) = fleet.get("metrics_port") {
-        team.insert("metrics_port".into(), m.clone());
-    }
-    let mut pools = toml::Table::new();
-    let inside = |s: &str| -> String {
-        if let Some(rest) = s.strip_prefix("!*/") {
-            format!("!{rest}")
-        } else if let Some(rest) = s.strip_prefix("*/") {
-            rest.to_string()
-        } else {
-            s.to_string()
-        }
-    };
-    if let Some(toml::Value::Table(ps)) = t.get("pool") {
-        for (name, p) in ps {
-            let Some(p) = p.as_table() else { continue };
-            let mut p = p.clone();
-            p.remove("cwd");
-            if let Some(sel) = p.get("select").cloned() {
-                let sel = match sel {
-                    toml::Value::String(s) => toml::Value::String(inside(&s)),
-                    toml::Value::Array(a) => toml::Value::Array(
-                        a.iter()
-                            .map(|v| toml::Value::String(inside(v.as_str().unwrap_or(""))))
-                            .collect(),
-                    ),
-                    other => other,
-                };
-                p.insert("select".into(), sel);
+/// Add `from` to `into`, table by table; a key `into` has already wins.
+fn merge_into(into: &mut toml::Table, from: toml::Table) {
+    for (k, v) in from {
+        match (into.get_mut(&k), v) {
+            (Some(toml::Value::Table(a)), toml::Value::Table(b)) => merge_into(a, b),
+            (Some(_), _) => {}
+            (None, v) => {
+                into.insert(k, v);
             }
-            pools.insert(name.clone(), toml::Value::Table(p));
         }
     }
-    team.insert("pool".into(), toml::Value::Table(pools));
-    let mut out = toml::Table::new();
-    out.insert("default".into(), toml::Value::String("default".into()));
-    out.insert(
-        "max_workers".into(),
-        toml::Value::Integer(cap.unwrap_or(cork_fleet::config::DEFAULT_MAX_WORKERS as i64)),
-    );
-    if let Some(m) = fleet.get("models").and_then(|v| v.as_str())
-        && m != "models.toml"
-    {
-        out.insert(
-            "include".into(),
-            toml::Value::Array(vec![toml::Value::String(m.to_string())]),
-        );
-    }
-    let mut teams = toml::Table::new();
-    teams.insert("default".into(), toml::Value::Table(team));
-    out.insert("team".into(), toml::Value::Table(teams));
-    let body = toml::to_string(&out).map_err(|e| e.to_string())?;
-    Ok(format!(
-        "# Your teams (HANDOFF 24.3), written by cork from workers.toml.\n\
-         # Start one in a project's folder: `cork team up`, or `cork team up <name>`.\n\
-         # Selects are read inside the project: \"work/\" is that project's work.\n\
-         # max_workers at the top caps every running team together (24.6).\n\n{body}"
-    ))
 }
 
 /// Everything `cork team up` needs to build and rebuild the folder's team.

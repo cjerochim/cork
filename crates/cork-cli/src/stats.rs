@@ -65,8 +65,8 @@ pub fn read_export(path: &Path) -> Result<Vec<EventOut>, ClientError> {
         .collect()
 }
 
-/// Prices, pools and fleet names from `models.toml` and `workers.toml`, if
-/// they can be found. Stats work without them; they only name models for
+/// Prices, pools and fleet names from the models and team this folder sees
+/// (or `--models`/`--config`), if they can be found. Stats work without them; they only name models for
 /// attempts with no usage reply and price tokens with no cost.
 fn fleet_info(home: &Path, o: &StatsOpts, opts: &mut Options) -> Result<(), ClientError> {
     let catalog = match crate::workers::load(home, o.models.as_deref(), o.config.as_deref()) {

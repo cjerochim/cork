@@ -77,12 +77,12 @@ fn the_file_is_the_text_cork_skill_prints() {
 fn a_lead_pool_is_warned_about_and_a_lead_skill_on_a_pool_refused() {
     let e = Env::new();
     let models = format!("[model.dummy]\ncommand = [\"sh\", \"-c\", '''{SHOW}''']\ntier = 1\n");
-    std::fs::write(e.home().join("models.toml"), models).unwrap();
+    std::fs::write(e.home().join("catalog.toml"), models).unwrap();
     let config = e.home().join("fleet.toml");
     let fleet_file = r#"
 [fleet]
 name = "skills"
-models = "models.toml"
+models = "catalog.toml"
 
 [pool.work]
 model = "dummy"
@@ -137,14 +137,14 @@ select = "features/"
 fn an_old_skill_path_gets_a_warning() {
     let e = Env::new();
     std::fs::write(
-        e.home().join("models.toml"),
+        e.home().join("catalog.toml"),
         "[model.dummy]\ncommand = [\"sh\", \"-c\", 'cat cork-skill.md >/dev/null; true']\ntier = 1\n",
     )
     .unwrap();
     let config = e.home().join("old.toml");
     std::fs::write(
         &config,
-        "[fleet]\nname = \"old\"\nmodels = \"models.toml\"\n[pool.a]\nmodel = \"dummy\"\nselect = \"jobs/\"\n",
+        "[fleet]\nname = \"old\"\nmodels = \"catalog.toml\"\n[pool.a]\nmodel = \"dummy\"\nselect = \"jobs/\"\n",
     )
     .unwrap();
     let log = e.home().join("old.log");
