@@ -2281,7 +2281,24 @@ So Claude Code can run `cork follow` in the background and be woken exactly when
 
 How the lines look follows the output-formatting work (separate thread).
 
-### 25.7 What goes away
+### 25.7 Starting the team when work arrives
+
+Workers still run on the machine, inside the project's folder: `cork team up` there picks the folder (24). What changes is that a folder can say, once, that posting work may start its team:
+
+```toml
+# cork.toml in the project's folder
+start = "when-work-arrives"
+```
+
+- When a task is posted to that project and no team is running for it, the board starts the folder's team itself, the same as `cork team up --detach` there. When the team has had nothing to do for 15 minutes, it stops.
+- Only folders that say so. Without the line nothing changes: work waits until someone runs `cork team up`. Starting a team costs money, so this is the folder's owner's choice, made in the folder, never by the tool that posts.
+- Only the board on the same machine does it, and only for a folder it knows from a team record (the folder has run `cork team up` once, 24.8). A channel names a project, never a folder, so a post can never point the board at a new folder.
+- The machine-wide worker cap (24.6) still holds.
+- Agents (`CORK_TASK` set) posting follow-up tasks do start it too: the folder has already said yes.
+
+So for a folder that opts in, the whole flow from any tool is: post to `testproject/work`, then `cork follow`.
+
+### 25.8 What goes away
 
 - The **lead pool**, the long-running lead agent, and its time-limited run.
 - The **`features` channel** and the `kind=feature` label. A feature is just a plan posted to a channel, grouped by a label (`feature=todo`).
@@ -2289,7 +2306,7 @@ How the lines look follows the output-formatting work (separate thread).
 
 What stays: workers, pools, teams (24), dependencies, escalation (`cork tasks escalate`, run by whoever leads), and the worker skill.
 
-### 25.8 Done when
+### 25.9 Done when
 
 1. A plan posted to `p/work` from an unrelated folder is accepted; a bare `work` there is refused with the known projects.
 2. `cork lead` gives one lease per channel; a second lead is refused until it lapses or uses `--take`; the board shows the lead.
@@ -2298,10 +2315,11 @@ What stays: workers, pools, teams (24), dependencies, escalation (`cork tasks es
 5. `cork follow` exits 0, 2 and 1 in those cases, picks up where it left after an answer, and gives the same events as `GET /v1/events/stream`.
 6. `cork projects prune` removes only branches whose work is inside another completed branch.
 7. Teams no longer have a lead pool; old configs with one get a clear message.
+8. A post to a project whose `cork.toml` says `start = "when-work-arrives"` starts its dummy team, which stops after being idle; a project without the line is left alone, and a project with no team record is never started.
 
 All tests use dummy workers. None runs a paid agent.
 
-### 25.9 Not in this section
+### 25.10 Not in this section
 
 - How command output looks (spinners, colours, detaching): its own thread.
 - More detail in the `inspect` board: later.
