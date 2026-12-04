@@ -271,7 +271,7 @@ checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
 
 [[package]]
 name = "cork-api"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "cork-core",
  "serde",
@@ -280,7 +280,7 @@ dependencies = [
 
 [[package]]
 name = "cork-cli"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "clap",
  "cork-api",
@@ -304,7 +304,7 @@ dependencies = [
 
 [[package]]
 name = "cork-client"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "cork-api",
  "cork-core",
@@ -317,7 +317,7 @@ dependencies = [
 
 [[package]]
 name = "cork-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -326,7 +326,7 @@ dependencies = [
 
 [[package]]
 name = "cork-fleet"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "cork-api",
  "cork-client",
@@ -341,7 +341,7 @@ dependencies = [
 
 [[package]]
 name = "cork-server"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-stream",
  "axum",
@@ -366,7 +366,7 @@ dependencies = [
 
 [[package]]
 name = "cork-stats"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "cork-api",
  "serde",
@@ -375,7 +375,7 @@ dependencies = [
 
 [[package]]
 name = "cork-store"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "cork-core",
@@ -387,7 +387,7 @@ dependencies = [
 
 [[package]]
 name = "cork-store-sqlite"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "cork-core",
@@ -401,7 +401,7 @@ dependencies = [
 
 [[package]]
 name = "cork-stress"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "clap",
  "cork-api",
