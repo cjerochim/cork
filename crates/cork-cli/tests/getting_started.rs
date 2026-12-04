@@ -6,8 +6,7 @@ mod common;
 
 use common::*;
 use serde_json::Value;
-use std::path::Path;
-use std::process::{Child, Stdio};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 fn until(what: &str, within: Duration, mut f: impl FnMut() -> bool) {
@@ -22,27 +21,27 @@ fn run_in(e: &Env, dir: &Path, args: &[&str]) -> std::process::Output {
     e.cmd().current_dir(dir).args(args).output().unwrap()
 }
 
-/// `cork team up` in `dir`, with no flags, once its team answers.
-fn up_in(e: &Env, dir: &Path) -> Child {
-    let log = std::fs::File::create(e.home().join("team.log")).unwrap();
-    let child = e
-        .cmd()
-        .current_dir(dir)
-        .args(["team", "up"])
-        .stdout(log.try_clone().unwrap())
-        .stderr(log)
-        .stdin(Stdio::null())
-        .spawn()
-        .unwrap();
-    until("the team to start", Duration::from_secs(20), || {
-        run_in(e, dir, &["team", "status"]).status.success()
-    });
-    child
+/// `cork team up` in `dir`, with no flags: it starts the team in the
+/// background, says how to watch and stop it, and gives the terminal back.
+fn up_in(e: &Env, dir: &Path) -> PathBuf {
+    let o = run_in(e, dir, &["team", "up"]);
+    assert_eq!(o.status.code(), Some(0), "{o:?}");
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(out.contains("running in the background"), "{out}");
+    assert!(
+        out.contains("cork team watch") && out.contains("cork team down"),
+        "{out}"
+    );
+    assert!(run_in(e, dir, &["team", "status"]).status.success());
+    dir.to_path_buf()
 }
 
-fn down(e: &Env, mut fleet: Child) {
-    e.ok(&["team", "down", "--now"]);
-    wait_exit(&mut fleet, Duration::from_secs(15));
+fn down(e: &Env, dir: PathBuf) {
+    let o = run_in(e, &dir, &["team", "down", "--now"]);
+    assert_eq!(o.status.code(), Some(0), "{o:?}");
+    until("the team to stop", Duration::from_secs(15), || {
+        !run_in(e, &dir, &["team", "status"]).status.success()
+    });
 }
 
 fn total(e: &Env) -> Value {
@@ -149,11 +148,11 @@ fn serve_detach_status_and_stop() {
     e.ok(&["board", "down"]);
 
     let out = e.ok(&["board", "up"]);
-    assert!(out.contains("running on http://localhost:"), "{out}");
+    assert!(out.contains("board is up at http://localhost:"), "{out}");
     assert_eq!(e.daemons().len(), 1);
     // A second --detach starts nothing.
     let again = e.ok(&["board", "up"]);
-    assert!(again.starts_with("already running"), "{again}");
+    assert!(again.contains("already up"), "{again}");
     assert_eq!(e.daemons().len(), 1);
 
     let s = e.json(&["board", "status"]);
@@ -168,7 +167,7 @@ fn serve_detach_status_and_stop() {
     e.ok(&["task", "create", "work", "still here"]);
 
     let out = e.ok(&["board", "down"]);
-    assert!(out.starts_with("stopped"), "{out}");
+    assert!(out.contains("board stopped"), "{out}");
     until("the daemon to exit", Duration::from_secs(10), || {
         e.daemons().is_empty()
     });

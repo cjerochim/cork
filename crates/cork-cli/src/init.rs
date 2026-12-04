@@ -3,6 +3,7 @@
 //! team of real workers is beside it. No skill files: each pool names its
 //! skill, and `cork task run` hands it over as `$CORK_SKILL` (22).
 
+use crate::out::{self, Mark};
 use cork_client::ClientError;
 use std::path::Path;
 
@@ -145,16 +146,23 @@ pub fn init(home: &Path, force: bool) -> Result<i32, ClientError> {
     let dir = std::fs::canonicalize(home).map_err(internal)?;
     std::fs::write(dir.join("teams.toml"), TEAMS).map_err(internal)?;
     std::fs::write(dir.join("models.toml"), models()).map_err(internal)?;
-    for f in files {
-        println!("wrote {}", dir.join(f).display());
-    }
+    out::headline(Mark::Ok, &format!("cork is set up in {}", out::tilde(&dir)));
     println!();
-    println!("next:");
-    println!("  cork board up                  # start the board");
-    println!("  cd <a project folder>");
-    println!("  cork team up --detach                # start its team (dummy workers)");
-    println!("  cork task create work \"Say hello\"   # give them something to do");
-    println!("  cork board open                         # watch it on the board");
+    out::facts(&[("Wrote", files.join(", "))]);
+    println!();
+    println!("  Next");
+    for (cmd, what) in [
+        ("cork board up", "start the board"),
+        ("cd <a project folder>", ""),
+        ("cork team up", "start its team (dummy workers)"),
+        (
+            "cork task create work \"Say hello\"",
+            "give them something to do",
+        ),
+        ("cork board open", "watch it on the board"),
+    ] {
+        println!("    {}", format!("{cmd:<36}{what}").trim_end());
+    }
     Ok(0)
 }
 
@@ -170,8 +178,12 @@ pub fn init_here(dir: &Path, force: bool) -> Result<i32, ClientError> {
         name
     };
     std::fs::write(dir.join("cork.toml"), HERE.replace("{NAME}", &name)).map_err(internal)?;
-    println!("wrote {}", dir.join("cork.toml").display());
-    println!("start its team here with `cork team up`");
+    out::headline(
+        Mark::Ok,
+        &format!("wrote {}", out::tilde(&dir.join("cork.toml"))),
+    );
+    println!();
+    out::facts(&[("Next", "cork team up".into())]);
     Ok(0)
 }
 

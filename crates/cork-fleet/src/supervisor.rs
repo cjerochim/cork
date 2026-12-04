@@ -10,6 +10,7 @@
 
 use crate::config::{Fleet, Pool};
 use crate::routing::{TaskFacts, choose, overlaps, rank, verdict};
+use crate::say::say;
 use crate::slots::{Slot, Slots, Waiter};
 use cork_api::{ChannelsOut, TasksPage};
 use cork_client::home::{Connect, reconnect};
@@ -358,27 +359,11 @@ pub async fn run(o: Options) -> Result<i32, String> {
     {
         let st = shared.state.lock().await;
         match (&st.team, &st.fleet.team) {
-            (Some(t), Some(team)) => {
-                eprintln!(
-                    "cork team: {team} up for {} in {} as {} with {} pools{}; control socket {}",
-                    st.fleet.name,
-                    t.folder.display(),
-                    me.person,
-                    st.pools.len(),
-                    t.machine_cap
-                        .map(|c| format!(", machine cap {c}"))
-                        .unwrap_or_default(),
-                    sock.display()
-                );
+            (Some(_), Some(team)) => {
+                say(format!("{team} team is up for {}", st.fleet.name));
                 write_record(&shared.home, &st, true);
             }
-            _ => eprintln!(
-                "cork team: fleet {} up as {} with {} pools; control socket {}",
-                st.fleet.name,
-                me.person,
-                st.pools.len(),
-                sock.display()
-            ),
+            _ => say(format!("fleet {} is up", st.fleet.name)),
         }
     }
 
@@ -386,7 +371,7 @@ pub async fn run(o: Options) -> Result<i32, String> {
         let channels = board_channels(&shared).await;
         let st = shared.state.lock().await;
         for o in pool_overlaps(&st, &channels) {
-            eprintln!("cork team: {o}");
+            say(format!("! {o}"));
         }
     }
 
@@ -397,10 +382,10 @@ pub async fn run(o: Options) -> Result<i32, String> {
         let l = tokio::net::TcpListener::bind(("127.0.0.1", port))
             .await
             .map_err(|e| format!("metrics on 127.0.0.1:{port}: {e}"))?;
-        eprintln!(
-            "cork team: metrics on http://{}/metrics",
+        say(format!(
+            "metrics on http://{}/metrics",
             l.local_addr().map_err(|e| e.to_string())?
-        );
+        ));
         tokio::spawn(serve_metrics(shared.clone(), l));
     }
     tokio::spawn(signals(shared.clone()));
@@ -427,7 +412,7 @@ pub async fn run(o: Options) -> Result<i32, String> {
             write_record(&shared.home, &st, false);
         }
     }
-    eprintln!("cork team: fleet stopped");
+    say("stopped");
     Ok(0)
 }
 
@@ -478,10 +463,10 @@ async fn watch_files(shared: &Arc<Shared>) {
             t.watched = now;
         }
     }
-    eprintln!(
-        "cork team: files changed: {}",
+    say(format!(
+        "files changed: {}",
         v["message"].as_str().or(v["error"].as_str()).unwrap_or("")
-    );
+    ));
 }
 
 async fn finished(shared: &Shared) -> bool {
@@ -898,7 +883,7 @@ fn start(
         Ok(c) => c,
         Err(e) => {
             let msg = format!("could not start {}: {e}", shared.cork_exe.display());
-            eprintln!("cork team: {msg}");
+            say(format!("! {msg}"));
             crashed(st, pool_name, i, msg);
             return;
         }
@@ -915,7 +900,7 @@ fn start(
     });
     st.inflight
         .insert(task_id.to_string(), (pool_name.to_string(), slot));
-    eprintln!("cork team: {profile} ({}) takes {task_id}", spec.model.name);
+    say(format!("{profile} took {task_id}"));
     tokio::spawn(watch(
         shared.clone(),
         child,
@@ -1026,7 +1011,7 @@ async fn watch(
         (None, Some(s)) => format!("signal {s}"),
         _ => "unknown exit".to_string(),
     };
-    eprintln!("cork team: {profile} finished {task_id}: {what}");
+    say(format!("{profile} finished {task_id} ({what})"));
     match outcome {
         Outcome::Success => {
             p.workers[i].backoff = FIRST_BACKOFF;
@@ -1090,7 +1075,9 @@ fn crashed(st: &mut State, pool: &str, i: usize, msg: String) {
     if p.crashes.len() >= CRASH_LIMIT && p.paused.is_none() {
         *st.crash_loops.entry(pool.to_string()).or_default() += 1;
         let p = st.pools.get_mut(pool).expect("pool");
-        eprintln!("cork team: pool {pool} paused after {CRASH_LIMIT} crashes in 60 s: {msg}");
+        say(format!(
+            "! {pool} paused after {CRASH_LIMIT} crashes in 60 s: {msg}"
+        ));
         p.paused = Some(msg);
     }
 }
@@ -1133,7 +1120,7 @@ async fn announce(shared: &Shared) {
             data: None,
         };
         if let Err(e) = client.post_message(FLEET_CHANNEL, &m, None).await {
-            eprintln!("cork team: could not post to {FLEET_CHANNEL}: {e}");
+            say(format!("! could not post to {FLEET_CHANNEL}: {e}"));
         }
     }
 }
@@ -1222,7 +1209,9 @@ async fn post_roster(shared: &Shared, up: bool) {
     match client.post_message(FLEET_CHANNEL, &m, None).await {
         // Remember it only once it landed, so a board that was down hears it later.
         Ok(_) => shared.state.lock().await.posted_roster = Some(r),
-        Err(e) => eprintln!("cork team: could not post the roster to {FLEET_CHANNEL}: {e}"),
+        Err(e) => say(format!(
+            "! could not post the roster to {FLEET_CHANNEL}: {e}"
+        )),
     }
 }
 
@@ -1499,7 +1488,7 @@ async fn handle(shared: &Arc<Shared>, req: &Value) -> Value {
                 Some(p) => {
                     p.target = 0;
                     p.reconcile(&fleet, pool);
-                    json!({"ok": true, "message": format!("draining pool {pool}")})
+                    json!({"ok": true, "message": format!("draining {pool}; its workers finish their tasks, then stop")})
                 }
                 None => err(format!("no pool `{pool}`")),
             }
@@ -1533,7 +1522,7 @@ async fn handle(shared: &Arc<Shared>, req: &Value) -> Value {
             let now = req["now"].as_bool().unwrap_or(false);
             let mut st = shared.state.lock().await;
             down(&mut st, if now { Shutdown::Now } else { Shutdown::Drain });
-            json!({"ok": true, "message": if now { "stopping now" } else { "draining" }})
+            json!({"ok": true, "message": if now { "stopping every worker now" } else { "draining; workers finish their tasks, then stop" }})
         }
         _ => err(format!("unknown op `{op}`")),
     };
@@ -1655,7 +1644,7 @@ fn scale(st: &mut State, pool: &str, count: &str) -> Value {
     p.crashes.clear();
     p.reconcile(&fleet, pool);
     st.announced.remove(pool);
-    let mut msg = format!("pool {pool}: {cur} -> {want}");
+    let mut msg = format!("{pool} scaled {cur} → {want}");
     // The machine cap does not refuse a scale: the workers wait (24.6).
     if want > cur
         && let Some(t) = &st.team
@@ -1696,7 +1685,7 @@ fn reload_team(st: &mut State, new: Result<Loaded, String>) -> Value {
             let m = v["message"].as_str().unwrap_or("").to_string();
             let cap = |c: Option<usize>| c.map_or("none".to_string(), |c| c.to_string());
             v["message"] = json!(format!(
-                "{m}; machine cap {} -> {}",
+                "{m}; machine cap {} → {}",
                 cap(t.machine_cap),
                 cap(new.machine_cap)
             ));
@@ -1705,7 +1694,7 @@ fn reload_team(st: &mut State, new: Result<Loaded, String>) -> Value {
         if from != st.fleet.team {
             let m = v["message"].as_str().unwrap_or("").to_string();
             v["message"] = json!(format!(
-                "team {} -> {}: {m}",
+                "team {} → {}: {m}",
                 from.unwrap_or_default(),
                 st.fleet.team.clone().unwrap_or_default()
             ));
@@ -1734,7 +1723,7 @@ fn apply(st: &mut State, new: Fleet, reset: bool) -> Value {
                 }
                 let changed = reset || p.spec.as_ref() != spec || p.removed;
                 if changed && p.target != spec.count {
-                    changes.push(format!("{name}: {} -> {}", p.target, spec.count));
+                    changes.push(format!("{name}: {} → {}", p.target, spec.count));
                 }
                 p.spec = Arc::new(spec.clone());
                 if changed {
@@ -1812,10 +1801,10 @@ async fn signals(shared: Arc<Shared>) {
         }
         let mut st = shared.state.lock().await;
         let how = if st.shutdown.is_some() {
-            eprintln!("cork team: stopping every worker now");
+            say("stopping every worker now");
             Shutdown::Now
         } else {
-            eprintln!("cork team: draining; signal again to stop now");
+            say("draining: workers finish their tasks, then stop. Ctrl-C again stops now");
             Shutdown::Drain
         };
         down(&mut st, how);

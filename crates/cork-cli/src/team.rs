@@ -6,6 +6,7 @@
 //! Edits to the files apply by themselves; `scale` is a quick override.
 
 use crate::WorkersCmd;
+use crate::out::{self, Mark};
 use crate::projects::{self, Here};
 use cork_client::ClientError;
 use cork_fleet::Teams;
@@ -186,8 +187,9 @@ fn load_team(home: &Path, h: &Here, name: Option<&str>) -> Result<(Teams, String
     Ok((teams, team, loaded))
 }
 
-/// `cork team up [name]` (24.5).
-pub async fn up(home: &Path, name: Option<&str>, detach: bool) -> Result<i32, ClientError> {
+/// `cork team up [name]` (24.5, 26.7): in the background unless
+/// `foreground`, with the summary once it is up.
+pub async fn up(home: &Path, name: Option<&str>, foreground: bool) -> Result<i32, ClientError> {
     migrate(home);
     let h = projects::root_for_team(home)?;
     projects::check_same_name(home, &h)?;
@@ -198,11 +200,12 @@ pub async fn up(home: &Path, name: Option<&str>, detach: bool) -> Result<i32, Cl
     if let Ok(v) = supervisor::call(&sock, &json!({"op": "status"})).await {
         let running = v["team"]["name"].as_str().unwrap_or("").to_string();
         if running == team {
-            println!(
-                "team {team} is already running for {} in {}",
-                h.name,
-                h.root.display()
+            out::headline(
+                Mark::Ok,
+                &format!("{team} team is already running for {}", h.name),
             );
+            println!();
+            out::facts(&how_to(false));
             return Ok(0);
         }
         let v = supervisor::call(&sock, &json!({"op": "use", "team": team}))
@@ -211,15 +214,22 @@ pub async fn up(home: &Path, name: Option<&str>, detach: bool) -> Result<i32, Cl
         if v["ok"] != true {
             return Err(usage(v["error"].as_str().unwrap_or("the team refused")));
         }
-        println!("{}", v["message"].as_str().unwrap_or("swapped"));
+        out::headline(Mark::Ok, v["message"].as_str().unwrap_or("swapped"));
         return Ok(0);
     }
 
     for w in loaded.fleet.warnings() {
-        eprintln!("cork team: warning: {w}");
+        out::complain(Mark::Warn, &w);
     }
     let exe = std::env::current_exe().map_err(internal)?;
-    if detach {
+    if !foreground {
+        let mut steps = out::Steps::new(&format!("{team} team for {}", h.name));
+        steps.start("Read the settings");
+        steps.done(Some(&format!(
+            "Read the settings ({})",
+            out::plural(loaded.fleet.pools.len(), "pool")
+        )));
+        steps.start("Starting the team");
         let dir = home.join("teams");
         std::fs::create_dir_all(&dir).map_err(internal)?;
         let log_path = dir.join(format!("{}.log", h.name));
@@ -229,9 +239,10 @@ pub async fn up(home: &Path, name: Option<&str>, detach: bool) -> Result<i32, Cl
             .open(&log_path)
             .map_err(internal)?;
         let mut cmd = std::process::Command::new(&exe);
-        cmd.args(["team", "up", &team])
+        cmd.args(["team", "up", &team, "--foreground"])
             .current_dir(&h.root)
             .env("CORK_HOME", home)
+            .env("NO_COLOR", "1")
             .stdin(std::process::Stdio::null())
             .stdout(log.try_clone().map_err(internal)?)
             .stderr(log);
@@ -240,39 +251,38 @@ pub async fn up(home: &Path, name: Option<&str>, detach: bool) -> Result<i32, Cl
             use std::os::unix::process::CommandExt;
             cmd.process_group(0);
         }
-        let mut child = cmd.spawn().map_err(internal)?;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while std::time::Instant::now() < deadline {
-            if supervisor::call(&sock, &json!({"op": "status"}))
-                .await
-                .is_ok()
-            {
-                println!(
-                    "team {team} running for {} in {} as pid {}; log {}",
-                    h.name,
-                    h.root.display(),
-                    child.id(),
-                    log_path.display()
-                );
-                return Ok(0);
+        let child = cmd.spawn().map_err(internal)?;
+        let v = match started(&sock, child, &mut steps).await {
+            Some(v) => v,
+            None => {
+                steps.failed();
+                return Err(ClientError::new(
+                    "internal",
+                    format!(
+                        "the team did not start; its log is {}",
+                        out::tilde(&log_path)
+                    ),
+                ));
             }
-            if let Ok(Some(_)) = child.try_wait() {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        }
-        return Err(ClientError::new(
-            "internal",
-            format!("the team did not start; see {}", log_path.display()),
-        ));
+        };
+        steps.finish();
+        crate::workers::print_up(&v, false);
+        return Ok(0);
     }
 
-    eprintln!(
-        "cork team: {team} for {} in {} (from {})",
-        h.name,
-        h.root.display(),
-        loaded.fleet.config_path.display()
-    );
+    // Attached: the summary once the team answers, then its live lines.
+    {
+        let sock = sock.clone();
+        tokio::spawn(async move {
+            for _ in 0..200 {
+                if let Ok(v) = supervisor::call(&sock, &json!({"op": "status"})).await {
+                    crate::workers::print_up(&v, true);
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        });
+    }
     let current = Arc::new(Mutex::new(team));
     let load: supervisor::Loader = {
         let (home, h, current) = (home.to_path_buf(), h.clone(), current.clone());
@@ -302,6 +312,122 @@ pub async fn up(home: &Path, name: Option<&str>, detach: bool) -> Result<i32, Cl
     })
     .await
     .map_err(|e| ClientError::new("internal", e))
+}
+
+/// The lines that say how to follow and stop a running team.
+pub fn how_to(foreground: bool) -> Vec<(&'static str, String)> {
+    if foreground {
+        vec![("Stop", "Ctrl-C drains, twice stops now".into())]
+    } else {
+        vec![
+            ("Watch", "cork team watch".into()),
+            ("Stop", "cork team down".into()),
+        ]
+    }
+}
+
+/// Wait for a team started in the background to answer, then for its
+/// workers to start. Its status, or None if it never answered.
+pub async fn started(
+    sock: &Path,
+    mut child: std::process::Child,
+    steps: &mut out::Steps,
+) -> Option<Value> {
+    use std::time::{Duration, Instant};
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut v = loop {
+        if let Ok(v) = supervisor::call(sock, &json!({"op": "status"})).await {
+            break v;
+        }
+        if Instant::now() > deadline || matches!(child.try_wait(), Ok(Some(_))) {
+            return None;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    steps.done(Some("Started the team"));
+    let count = |v: &Value, k: &str| -> u64 {
+        v["pools"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|p| p[k].as_u64().unwrap_or(0))
+            .sum()
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let (live, target) = (count(&v, "live"), count(&v, "target"));
+        steps.start(&format!("Starting workers  {live} of {target}"));
+        if live >= target || Instant::now() > deadline {
+            steps.done(Some(&format!("Started workers  {live} of {target}")));
+            return Some(v);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if let Ok(n) = supervisor::call(sock, &json!({"op": "status"})).await {
+            v = n;
+        }
+    }
+}
+
+/// `cork team watch` (26.7): the team's work as it happens, from the
+/// board. Ctrl-C stops watching; the team keeps going.
+pub async fn watch(
+    home: &Path,
+    project: Option<&str>,
+    fleet: Option<&str>,
+    config: Option<&Path>,
+    json_out: bool,
+) -> Result<i32, ClientError> {
+    let socks = crate::workers::pick_sockets(home, project, fleet, config, false)?;
+    let sock = &socks[0];
+    let v = supervisor::call(sock, &json!({"op": "status"}))
+        .await
+        .map_err(|_| {
+            let name = sock.file_stem().unwrap_or_default().to_string_lossy();
+            usage(format!(
+                "no team is running for {name}; start it with `cork team up` in its folder"
+            ))
+        })?;
+    let project = v["fleet"].as_str().unwrap_or("").to_string();
+    if !json_out {
+        let workers: u64 = v["pools"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|p| p["live"].as_u64().unwrap_or(0))
+            .sum();
+        let who = match v["team"]["name"].as_str() {
+            Some(t) => format!("{t} team for {project}"),
+            None => format!("fleet {project}"),
+        };
+        out::headline(
+            Mark::Running,
+            &format!(
+                "{who}, {} · Ctrl-C stops watching, the team keeps going",
+                out::plural(workers as usize, "worker")
+            ),
+        );
+        println!();
+    }
+    let conn = cork_client::home::Connect::from_env(Some(project.clone()));
+    let client = cork_client::home::connect(&conn).await?;
+    // From now: the team's work as it happens, not the project's history.
+    let head = client.whoami().await?.head;
+    let target = if v["team"].is_object() {
+        crate::watch::Target::Project(project)
+    } else {
+        crate::watch::Target::Board
+    };
+    crate::watch::watch(
+        &client,
+        crate::watch::Watch {
+            target,
+            after: head,
+            timeout: None,
+            forever: true,
+            json: json_out,
+        },
+    )
+    .await
 }
 
 /// `cork team list` (24.5): the teams this folder can see, where each is
@@ -339,38 +465,49 @@ pub fn list(home: &Path, json_out: bool) -> Result<i32, ClientError> {
         return Ok(0);
     }
     if rows.is_empty() {
-        eprintln!(
-            "cork: no teams; run `cork init` to write {}",
-            home.join(HOME_FILE).display()
+        out::headline(
+            Mark::Warn,
+            &format!(
+                "no teams yet; `cork init` writes {}",
+                out::tilde(&home.join(HOME_FILE))
+            ),
         );
         return Ok(0);
     }
-    for r in &rows {
-        let mut line = format!(
-            "{}\t{}",
-            r["team"].as_str().unwrap_or(""),
-            r["file"].as_str().unwrap_or("")
-        );
-        if r["default"] == true {
-            line.push_str("\t(default)");
-        }
-        if r["hidden"] == true {
-            line.push_str("\t(hidden by the one above)");
-        }
-        let running: Vec<String> = r["running"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|x| x["project"].as_str().unwrap_or("").to_string())
-            .collect();
-        if !running.is_empty() {
-            line.push_str(&format!("\trunning for {}", running.join(", ")));
-        }
-        println!("{line}");
-    }
-    match teams.machine_cap {
-        Some(c) => println!("machine cap: {c} workers across every team"),
-        None => println!("machine cap: none"),
-    }
+    let table: Vec<Vec<String>> = rows
+        .iter()
+        .map(|r| {
+            let mut notes = vec![];
+            if r["default"] == true {
+                notes.push("default".to_string());
+            }
+            if r["hidden"] == true {
+                notes.push("hidden by the one above".to_string());
+            }
+            let running: Vec<String> = r["running"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|x| x["project"].as_str().unwrap_or("").to_string())
+                .collect();
+            if !running.is_empty() {
+                notes.push(format!("running for {}", running.join(", ")));
+            }
+            vec![
+                r["team"].as_str().unwrap_or("").to_string(),
+                out::tilde(Path::new(r["file"].as_str().unwrap_or(""))),
+                notes.join("; "),
+            ]
+        })
+        .collect();
+    out::table(&["TEAM", "DEFINED IN", ""], &table);
+    println!();
+    out::facts(&[(
+        "Machine cap",
+        match teams.machine_cap {
+            Some(c) => format!("{c} workers across every team"),
+            None => "none".into(),
+        },
+    )]);
     Ok(0)
 }

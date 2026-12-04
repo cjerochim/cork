@@ -66,7 +66,7 @@ impl Fleet {
         let log = std::fs::File::create(e.home().join(format!("{name}.log"))).unwrap();
         let child = e
             .cmd()
-            .args(["team", "up", "--config"])
+            .args(["team", "up", "--foreground", "--config"])
             .arg(&config)
             .stdout(log.try_clone().unwrap())
             .stderr(log)
@@ -249,7 +249,7 @@ fn scale_down_loses_nothing() {
     until("5 busy workers", Duration::from_secs(10), || {
         busy(&f.pool(&e, "fast")) == 5
     });
-    assert_eq!(f.ctl(&e, &["scale", "fast", "1"]), "pool fast: 5 -> 1");
+    assert_eq!(f.ctl(&e, &["scale", "fast", "1"]), "✓ fast scaled 5 → 1");
     let p = f.pool(&e, "fast");
     assert_eq!(p["live"], 1);
     assert_eq!(p["draining"], 4);
@@ -395,10 +395,7 @@ fn routing_by_keyword_never_breaks_coverage_and_keeps_fifo() {
     }
     assert_eq!(e.state(&raw), "ready");
     let text = e.ok(&["team", "status", "--fleet", "k"]);
-    assert!(
-        text.contains("unmatched: 1 ready tasks no pool covers"),
-        "{text}"
-    );
+    assert!(text.contains("1 ready task no pool takes"), "{text}");
 }
 
 #[test]
@@ -565,7 +562,7 @@ fn down_drains_and_down_now_releases() {
     let _x = Fleet::up(&e, "x", "");
     let o = e
         .cmd()
-        .args(["team", "up", "--config"])
+        .args(["team", "up", "--foreground", "--config"])
         .arg(e.home().join("x.toml"))
         .stdout(Stdio::null())
         .output()
@@ -865,7 +862,15 @@ fn pattern_pools_route_report_overlaps_and_explain() {
     );
     let text = e.ok(&["team", "status", "--fleet", "pat"]);
     assert!(text.contains("tests wins (cheaper)"), "{text}");
-    assert!(text.contains("on **,!docs/"), "{text}");
+    let s = e.json(&["team", "status", "--fleet", "pat"]);
+    assert!(
+        s["pools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["select"] == "**,!docs/"),
+        "{s}"
+    );
     let msg = f.ctl(&e, &["reload"]);
     assert!(msg.contains("general and tests overlap"), "{msg}");
 
