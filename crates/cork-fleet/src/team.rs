@@ -408,9 +408,9 @@ keywords = ["code"]
             r#"
 default = "mixed"
 max_workers = 6
-[team.mixed.pool.lead]
+[team.mixed.pool.docs]
 model = "sonnet"
-select = "features/"
+select = "docs/"
 [team.mixed.pool.haiku]
 model = "haiku"
 count = 3
@@ -424,8 +424,8 @@ count = 3
         assert_eq!(f.name, "shop");
         assert_eq!(f.team.as_deref(), Some("mixed"));
         assert_eq!(f.pools["haiku"].select.to_param(), "shop/work/");
-        assert_eq!(f.pools["lead"].select.to_param(), "shop/features/");
-        assert_eq!(f.pools["lead"].skill, "lead");
+        assert_eq!(f.pools["docs"].select.to_param(), "shop/docs/");
+        assert_eq!(f.pools["docs"].skill, "worker");
         assert_eq!(f.pools["haiku"].skill, "worker");
         assert!(f.pools["haiku"].select.matches("shop/work/api"));
         assert!(!f.pools["haiku"].select.matches("other/work"));
@@ -496,8 +496,12 @@ count = 3
         )
         .unwrap();
         let t = Teams::load(&home, Some(&proj)).unwrap();
-        let e = t.build("t", "shop").unwrap_err();
-        assert!(e.contains("\"!features/\""), "{e}");
+        // Any channel in the project, now that no lead keeps features (25).
+        assert!(
+            t.build("t", "shop").unwrap().pools["a"]
+                .select
+                .matches("shop/features")
+        );
         assert!(
             t.pick(Some("nope"))
                 .unwrap_err()

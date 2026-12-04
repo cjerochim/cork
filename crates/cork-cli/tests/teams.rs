@@ -153,8 +153,7 @@ fn a_team_works_only_its_own_folder() {
     home(
         &e,
         "default = \"dummy\"\n\
-         [team.dummy.pool.w]\nmodel = \"dummy\"\ncount = 2\n\
-         [team.dummy.pool.lead]\nmodel = \"lead\"\nselect = \"features/\"\n",
+         [team.dummy.pool.w]\nmodel = \"dummy\"\ncount = 2\n",
     );
     let t = tempfile::tempdir().unwrap();
     // One project is a git repo, the other a plain folder.
@@ -187,11 +186,7 @@ fn a_team_works_only_its_own_folder() {
     assert_eq!(b1["channel"], "beta/work");
     // From another project's folder, the full channel goes to that project.
     let b2 = create_in(&e, &a, "beta/work", "two for beta");
-    // A feature: the lead plans its children in its own project's work.
-    let f = create_in(&e, &a, "features", "a feature");
-    assert_eq!(f["channel"], "alpha/features");
-
-    for id in [&a1, &b1, &b2, &f] {
+    for id in [&a1, &b1, &b2] {
         e.wait_state(
             id["id"].as_str().unwrap(),
             "completed",
@@ -209,22 +204,6 @@ fn a_team_works_only_its_own_folder() {
         for c in claimers(&e, id) {
             assert!(c.starts_with(&format!("{project}-")), "{c}");
         }
-    }
-    let children = e.json(&[
-        "tasks",
-        "list",
-        "--label",
-        &format!("parent={}", f["id"].as_str().unwrap()),
-    ]);
-    let children = children["tasks"].as_array().unwrap().clone();
-    assert_eq!(children.len(), 2, "{children:?}");
-    for c in &children {
-        assert_eq!(c["channel"], "alpha/work");
-        e.wait_state(
-            c["id"].as_str().unwrap(),
-            "completed",
-            Duration::from_secs(40),
-        );
     }
     // Nobody wrote in the person's folders. The plain one became a repo
     // with one commit; the repo kept its own.
@@ -478,6 +457,59 @@ fn one_cap_holds_across_every_team() {
     assert_eq!(all["teams"].as_array().unwrap().len(), 2, "{all}");
     down(&e, "one", ta);
     down(&e, "two", tb);
+}
+
+/// 26.5: a task's copy starts with the work of the tasks it waited on; a
+/// branch that clashes is left out and named in `$CORK_UNMERGED`.
+#[test]
+fn a_dependent_task_starts_with_its_dependencies_merged() {
+    let e = Env::new();
+    home(
+        &e,
+        "default = \"build\"\n[team.build.pool.b]\nmodel = \"builder\"\ncount = 2\n",
+    );
+    let mut models = std::fs::read_to_string(e.home().join("models.toml")).unwrap();
+    // Writes `<text>.txt` holding its own id, commits it, and reports the
+    // .txt files its copy has and what Cork could not merge.
+    models.push_str(
+        r#"
+[model.builder]
+command = ["sh", "-c", "echo \"$CORK_TASK\" > \"$CORK_TASK_TEXT.txt\" && git add -A && git -c user.name=t -c user.email=t@t commit -qm \"$CORK_TASK_TEXT\" && printf '%s|%s' \"$(ls *.txt | tr '\\n' ' ')\" \"$CORK_UNMERGED\" > \"$CORK_RESULT\""]
+tier = 1
+cost = 0
+keywords = ["general"]
+"#,
+    );
+    std::fs::write(e.home().join("models.toml"), models).unwrap();
+    let t = tempfile::tempdir().unwrap();
+    let p = folder(t.path(), "Plan");
+    std::fs::write(p.join("readme.md"), "plan").unwrap();
+    let team = up(&e, &p, &[]);
+    let id = |v: Value| v["id"].as_str().unwrap().to_string();
+
+    let a = id(create_in(&e, &p, "work", "a"));
+    let b = id(create_in(&e, &p, "work", "b"));
+    let c = id(json_in(
+        &e,
+        &p,
+        &["tasks", "create", "work", "c", "--after", &a, "--after", &b],
+    )["task"]
+        .clone());
+    e.wait_state(&c, "completed", Duration::from_secs(40));
+    assert_eq!(result(&e, &c), ["a.txt b.txt c.txt ", ""]);
+
+    // Two tasks write the same file: the second branch clashes.
+    let d = id(create_in(&e, &p, "work", "same"));
+    let x = id(create_in(&e, &p, "work", "same"));
+    let f = id(json_in(
+        &e,
+        &p,
+        &["tasks", "create", "work", "f", "--after", &d, "--after", &x],
+    )["task"]
+        .clone());
+    e.wait_state(&f, "completed", Duration::from_secs(40));
+    assert_eq!(result(&e, &f), ["f.txt same.txt ", &format!("cork/{x}/1")]);
+    down(&e, "plan", team);
 }
 
 #[test]
