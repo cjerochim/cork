@@ -112,6 +112,7 @@ pub fn router<S: Store>(app: AppState<S>) -> Router {
         .route("/whoami", get(whoami::<S>))
         .route("/channels", get(channels::<S>))
         .route("/channels/{channel}/messages", post(post_message::<S>))
+        .route("/channels/{channel}/{op}", post(lead_op::<S>))
         .route("/threads/{id}/replies", post(reply::<S>))
         .route("/threads/{id}", get(thread::<S>))
         .route("/messages", get(messages::<S>))
@@ -348,6 +349,48 @@ async fn post_message<S: Store>(
     let w = write_req(c, &method, uri.path(), &headers, raw)?;
     let req: PostMessage = body(&w.body)?;
     Ok(Json(app.board.post(&w.caller, w.idem, channel, req).await?))
+}
+
+/// `claim`, `renew` or `release` a channel's lead (26.4).
+async fn lead_op<S: Store>(
+    State(app): State<AppState<S>>,
+    Extension(c): Extension<Caller>,
+    Path((channel, op)): Path<(String, String)>,
+    method: Method,
+    uri: axum::http::Uri,
+    headers: HeaderMap,
+    raw: Bytes,
+) -> ApiResult<Json<LeadOut>> {
+    let w = write_req(c, &method, uri.path(), &headers, raw)?;
+    let req: LeadReq = body(&w.body)?;
+    let channel = cork_core::normalize_channel(&channel)?;
+    let lead = match op.as_str() {
+        "claim" => Some(
+            app.board
+                .claim_lead(&w.caller, &channel, req.lease_ms, req.take)
+                .await?,
+        ),
+        "renew" => Some(
+            app.board
+                .renew_lead(&w.caller, &channel, req.lease_ms)
+                .await?,
+        ),
+        "release" => {
+            app.board.release_lead(&w.caller, &channel).await?;
+            app.board.lead_of(&channel).await
+        }
+        _ => {
+            return Err(err(
+                ErrorCode::NotFound,
+                format!("no channel operation `{op}`"),
+            ));
+        }
+    };
+    Ok(Json(LeadOut {
+        channel,
+        lead,
+        now: app.board.now(),
+    }))
 }
 
 async fn reply<S: Store>(

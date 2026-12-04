@@ -476,3 +476,35 @@ fn version_shows_release_commit_and_build_date() {
         assert!(hash.len() >= 7 && hash.chars().all(|c| c.is_ascii_hexdigit()));
     }
 }
+
+/// 26.4: leading is a claim on a channel, made from the CLI by any profile.
+#[test]
+fn leading_a_channel_is_a_claim() {
+    let e = Env::new();
+    let out = e.ok(&["--as", "claude", "channel", "claim", "shop/work"]);
+    assert!(out.starts_with("shop/work\tled by claude via"), "{out}");
+    // Someone else is refused with task_claimed's exit code, unless they take it.
+    e.expect(7, &["--as", "codex", "channel", "claim", "shop/work/api"]);
+    let v = e.json(&["--as", "codex", "channel", "claim", "shop/work", "--take"]);
+    assert_eq!(v["lead"]["holder"]["profile"], "codex");
+    assert_eq!(v["lead"]["taken_from"]["profile"], "claude");
+    // The old holder has nothing to renew.
+    e.expect(5, &["--as", "claude", "channel", "renew", "shop/work"]);
+    e.ok(&[
+        "--as",
+        "codex",
+        "channel",
+        "renew",
+        "shop/work",
+        "--lease",
+        "1h",
+    ]);
+    let list = e.ok(&["channel", "list"]);
+    assert!(list.contains("shop/work\tled by codex"), "{list}");
+    assert!(
+        e.ok(&["--as", "codex", "channel", "release", "shop/work"])
+            .contains("no longer lead")
+    );
+    let list = e.ok(&["channel", "list"]);
+    assert!(!list.contains("led by"), "{list}");
+}
