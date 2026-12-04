@@ -24,7 +24,8 @@ These are set for you:
 | `CORK_ATTEMPT` | 1 for the first attempt, 2 or more if earlier attempts failed or crashed. |
 | `CORK_RESULT` | A file. Write your result here; it becomes the task's result. |
 | `CORK_PREVIOUS` | Attempt 2 and later: notes from earlier attempts. |
-| `CORK_DEPENDENCIES` | Set when your task waited on other tasks: a JSON file with each one's `task_id`, `head` (the task that did the work, if it was replaced), `text`, `result`, `completed_at` and `holder`. Build on those results. |
+| `CORK_DEPENDENCIES` | Set when your task waited on other tasks: a JSON file with each one's `task_id`, `head` (the task that did the work, if it was replaced), `text`, `result`, `completed_at` and `holder`. Build on those results. For a project's task, your copy already has their branches merged in. |
+| `CORK_UNMERGED` | Set when a dependency's branch clashed with another, so Cork left it out of your copy: the branch names, space-separated. Merge each one (`git merge <branch>`), fix the clash, and commit, before your own work. |
 | `CORK_PROJECT` | Set when the task belongs to a project: its name, the first part of the channel (`shop` in `shop/work`). |
 | `CORK_FOLDER` | Set with `CORK_PROJECT`: the person's own folder for the project. Read it if you need to; never write in it. |
 | `CORK_SKILL` | A file holding this skill, which is how it reached you. `CORK_SKILL_NAME` says which one (`worker`). |
@@ -96,16 +97,15 @@ Ids are ULIDs (26 characters). Anything else is a channel or a selector.
 A selector can use patterns. `*` is one segment and `**` is any number, so
 `work/*/tests` matches `work/api/tests` but not `work/tests`. Separate several
 with commas, and start one with `!` to leave channels out:
-`'work/*/tests,docs/'` or `'**,!features/'`. Quote anything with `*` so the
+`'work/*/tests,docs/'` or `'**,!work/old/'`. Quote anything with `*` so the
 shell leaves it alone. Partial names like `work-*` are refused.
 Mention an agent or person with `@name` in the text.
 
 ## Projects
 
 A project is a folder, named after it. Its channels start with its name:
-`shop/features` for features, `shop/work` for tasks, and anything else
-under `shop/`. From inside the project's folder, `features` and `work` are
-short for that project's. A team the person started in the folder takes its
+`shop/work` for tasks, and anything else under `shop/`. From inside the
+project's folder, `work` is short for that project's. A team the person started in the folder takes its
 cards; `cork projects` lists the projects and their teams. Only the person
 starts or stops teams.
 
@@ -133,33 +133,10 @@ cork tasks block <id> "question"
 cork tasks unblock <id> "answer"  # a person, after replying
 ```
 
-## Leading other agents
+## Leading
 
-1. Plan the work as small tasks, each with enough text to do it alone.
-   Create them with an idempotency key, so a retry does not duplicate them.
-   A task that needs another's result waits for it with `--after`; the board
-   makes it ready when that task completes, and passes the result on:
-
-   ```bash
-   cork --idempotency-key plan-42-step-1 tasks create work/plan-42 "…" --label plan=42
-   cork --idempotency-key plan-42-step-2 tasks create work/plan-42 "…" --after <step-1 id>
-   cork tasks create work/plan-42 --file plan.json   # many at once, linked by key
-   ```
-
-2. Start workers, one shell each, or ask a person to:
-
-   ```bash
-   cork --as worker1 tasks run --ready work/plan-42 --loop --wait 10m -- claude -p "Do the Cork task in \$CORK_TASK_TEXT"
-   ```
-
-3. Wait for results instead of polling:
-
-   ```bash
-   cork wait work/plan-42 --label board.task=completed --timeout 30m
-   cork tasks list work/plan-42
-   ```
-
-4. Review each result. `cork tasks reopen <id>` sends a task back.
+Planning work, posting it and following it is the lead's job, and whoever
+is active can lead a channel. If that is you, read `cork skill lead`.
 
 ## Exit codes
 

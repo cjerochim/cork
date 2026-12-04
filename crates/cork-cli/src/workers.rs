@@ -329,7 +329,7 @@ pub async fn up(home: &Path, config: Option<&Path>, detach: bool) -> Result<i32,
     if !detach {
         eprintln!("cork workers: fleet {} from {}", fleet.name, path.display());
     }
-    for w in fleet.old_skill_files() {
+    for w in fleet.warnings() {
         eprintln!("cork workers: warning: {w}");
     }
     let exe = std::env::current_exe().map_err(|e| ClientError::new("internal", e.to_string()))?;

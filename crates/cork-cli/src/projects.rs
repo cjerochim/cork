@@ -1,12 +1,12 @@
 //! Projects (HANDOFF 23, 24): a project is a folder, and the first part of
-//! a channel (`shop/features`, `shop/work`). Nothing is registered (24): a
+//! a channel (`shop/work`). Nothing is registered (24): a
 //! folder is known as a project when it has a `cork.toml`, or when a team
 //! was started in it on this machine. The wrapper runs each task of a
 //! project in its own copy of the folder: a git worktree under
 //! `<home>/worktrees`.
 
 use cork_client::{Client, ClientError};
-use cork_core::channel::{FEATURES, RESERVED_PROJECTS, WORK, project_of};
+use cork_core::channel::{RESERVED_PROJECTS, WORK, project_of};
 use cork_fleet::team::PROJECT_FILE;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -268,8 +268,8 @@ pub fn fill_short(home: &Path, channel: &str) -> Result<String, ClientError> {
     Ok(ch.to_string())
 }
 
-/// The channel a new task goes to (24.9). Inside a project, `features` and
-/// `work` (and channels under them) are short for that project's. A
+/// The channel a new task goes to (24.9). Inside a project, `work` (and
+/// channels under it) is short for that project's. A
 /// channel shaped like `<p>/features` or `<p>/work` must name a project the
 /// board or this machine knows. Returns the channel, and whether it was
 /// filled in.
@@ -280,7 +280,7 @@ pub async fn resolve_channel(
 ) -> Result<(String, bool), ClientError> {
     let ch = channel.trim().trim_matches('/');
     let first = ch.split('/').next().unwrap_or("");
-    if first == FEATURES || first == WORK {
+    if first == WORK {
         if let Some(h) = here(home)? {
             check_same_name(home, &h)?;
             return Ok((format!("{}/{ch}", h.name), true));
@@ -319,6 +319,9 @@ pub struct Place {
     pub folder: PathBuf,
     /// Where the agent starts: inside the copy.
     pub cwd: PathBuf,
+    /// Branches of the tasks this one waited on that clashed, so Cork left
+    /// them for the agent to merge (26.5). Handed over as `$CORK_UNMERGED`.
+    pub unmerged: Vec<String>,
 }
 
 /// The folder a task's agent works from (24.7): the team's, when a team
@@ -353,12 +356,17 @@ pub fn project_for(
 /// Make the task's copy of the project folder (23.7), and say where the
 /// agent starts. A folder that is not in a git repo gets `git init` and a
 /// first commit, `cork: starting point`, the first time.
+///
+/// A new copy starts with the work of the tasks this one waited on: each
+/// one's newest branch, `cork/<dep>/<n>`, is merged in, in order (26.5). One
+/// that clashes is left out and named in [`Place::unmerged`], for the agent.
 pub fn prepare(
     home: &Path,
     project: &str,
     folder: &Path,
     task: &str,
     attempt: u32,
+    deps: &[String],
 ) -> Result<Place, String> {
     if !folder.is_dir() {
         return Err(format!(
@@ -399,6 +407,7 @@ pub fn prepare(
     }
     let copy = base.join(format!("{task}-{attempt}"));
     let branch = format!("cork/{task}/{attempt}");
+    let mut unmerged = vec![];
     if !copy.exists() {
         let copy_s = copy.to_string_lossy().into_owned();
         let has_branch = git_out(
@@ -418,6 +427,7 @@ pub fn prepare(
                 &top,
                 &["worktree", "add", "-q", "-b", &branch, &copy_s, "HEAD"],
             )?;
+            unmerged = merge_dependencies(&top, &copy, deps)?;
         }
     }
     let rel = folder.strip_prefix(&top).unwrap_or(Path::new(""));
@@ -425,7 +435,58 @@ pub fn prepare(
         project: project.to_string(),
         folder: folder.clone(),
         cwd: copy.join(rel),
+        unmerged,
     })
+}
+
+/// The newest branch a task made in this repo: `cork/<task>/<n>` with the
+/// highest `n`. The attempt that completed is the last one.
+fn newest_branch(top: &Path, task: &str) -> Option<String> {
+    let list = git_out(
+        top,
+        &[
+            "for-each-ref",
+            "--format=%(refname:short)",
+            &format!("refs/heads/cork/{task}/"),
+        ],
+    )
+    .ok()?;
+    list.lines()
+        .filter_map(|b| Some((b.rsplit('/').next()?.parse::<u32>().ok()?, b)))
+        .max()
+        .map(|(_, b)| b.to_string())
+}
+
+/// Merge each dependency's newest branch into a fresh copy, in order. A
+/// clash is undone and its branch returned, for the agent to merge.
+fn merge_dependencies(top: &Path, copy: &Path, deps: &[String]) -> Result<Vec<String>, String> {
+    let mut unmerged = vec![];
+    for dep in deps {
+        let Some(b) = newest_branch(top, dep) else {
+            continue;
+        };
+        let merged = git(
+            copy,
+            &[
+                "-c",
+                "user.name=Cork",
+                "-c",
+                "user.email=cork@localhost",
+                "merge",
+                "-q",
+                "--no-edit",
+                "--no-verify",
+                "-m",
+                &format!("cork: merge {b}"),
+                &b,
+            ],
+        );
+        if merged.is_err() {
+            let _ = git(copy, &["merge", "--abort"]);
+            unmerged.push(b);
+        }
+    }
+    Ok(unmerged)
 }
 
 fn git(dir: &Path, args: &[&str]) -> Result<(), String> {

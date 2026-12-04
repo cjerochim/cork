@@ -60,9 +60,6 @@ enum RawSelect {
     Many(Vec<String>),
 }
 
-/// The channel only the lead pool may take (HANDOFF 17.1, 19.6).
-pub const LEAD_CHANNEL: &str = "features";
-
 /// `[team.<name>]` (HANDOFF 24.3): a named set of pools, the same pools a
 /// fleet file has.
 #[derive(Deserialize)]
@@ -107,7 +104,7 @@ pub struct Pool {
     /// model's (21.5).
     pub usage: Option<String>,
     /// The built-in skill its agents get as `$CORK_SKILL` (22): the pool's
-    /// `skill =`, else `lead` for the pool on `features/`, else `worker`.
+    /// `skill =`, else `worker`.
     pub skill: String,
     /// What this pool covers: its (maybe narrowed) keywords and its tiers.
     pub covers: BTreeSet<String>,
@@ -175,10 +172,38 @@ impl Fleet {
             .map_err(|e| format!("{}: {e}", path.display()))
     }
 
-    /// Pools whose command still reads a skill from a file, the way configs
-    /// written before 22 did (`cork-skill.md`, `skills/cork-lead/SKILL.md`).
-    /// Such a copy goes stale when `cork` is upgraded, so `workers up` warns.
-    pub fn old_skill_files(&self) -> Vec<String> {
+    /// What a team says when it starts about pools left from older configs:
+    /// a lead pool, which Cork no longer has (25), and a command that still
+    /// reads a skill from a file, the way configs written before 22 did
+    /// (`cork-skill.md`, `skills/cork-lead/SKILL.md`). Such a copy goes stale
+    /// when `cork` is upgraded.
+    pub fn warnings(&self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .pools
+            .values()
+            .filter(|p| {
+                p.select.includes().iter().any(|i| {
+                    let mut segs = i.to_string();
+                    segs.retain(|c| c != '*');
+                    let mut segs = segs.split('/').filter(|s| !s.is_empty());
+                    let first = segs.next();
+                    first == Some("features") || segs.next() == Some("features")
+                })
+            })
+            .map(|p| {
+                format!(
+                    "pool `{}` takes features, but Cork has no lead worker any more: whoever \
+                     is active leads a channel and posts tasks to its work (25). Remove the \
+                     pool from the team file.",
+                    p.name
+                )
+            })
+            .collect();
+        out.extend(self.old_skill_files());
+        out
+    }
+
+    fn old_skill_files(&self) -> Vec<String> {
         self.pools
             .values()
             .filter(|p| {
@@ -355,28 +380,6 @@ fn build_pool(
                 .map_err(|e| format!("pool `{name}`: select: {}", e.message))?
         }
     };
-    // The lead stays alone on features, every project's included (19.6,
-    // 23.6): only a pool that names `features/`, `*/features/` or
-    // `<project>/features/` may match them. Any other pool must keep clear
-    // of them or exclude them. A team's pool is told in its own words,
-    // inside its project (24.3).
-    let lead = select.includes().iter().any(|p| p.is_lead());
-    if !lead && let Some(exclude) = select.reaches_lead() {
-        let inside = |s: &str| match project {
-            Some(pr) => s.replace(&format!("{pr}/"), ""),
-            None => s.to_string(),
-        };
-        let exclude = inside(&exclude);
-        let channel = exclude.trim_start_matches('!');
-        let shown = match project {
-            Some(_) => parts.join(","),
-            None => select.to_string(),
-        };
-        return Err(format!(
-            "pool `{name}`: select `{shown}` can match {channel}, which only the lead pool takes; \
-             add \"{exclude}\" to its select, or name \"{channel}\" to make it the lead pool"
-        ));
-    }
     let count = p.count.unwrap_or(1);
     let min = p.min.unwrap_or(0);
     let max = p.max.unwrap_or(max_workers.max(count));
@@ -425,8 +428,13 @@ fn build_pool(
                 cork_core::skills::names()
             ));
         }
+        Some(s) if cork_core::skills::get(s).is_some_and(|k| k.name == cork_core::skills::LEAD) => {
+            return Err(format!(
+                "pool `{name}`: skill `{s}` is for whoever leads a channel, not for a worker; \
+                 Cork has no lead worker any more (25). Remove the line, or the pool."
+            ));
+        }
         Some(s) => s.clone(),
-        None if lead => cork_core::skills::LEAD.to_string(),
         None => cork_core::skills::WORKER.to_string(),
     };
     let dur = |what: &str, s: &Option<String>| -> Result<Option<Duration>, String> {
@@ -583,27 +591,33 @@ select = "work/"
 [fleet]
 name = "dev"
 models = "m"
-[pool.lead]
+[pool.docs]
 model = "opus"
 select = "features/"
 [pool.fast]
 model = "haiku"
-select = ["**", "!features/", "!*/features/"]
+select = ["**", "!features/"]
 [pool.review]
 model = "reviewer"
 select = "work/"
-skill = "lead"
+skill = "worker"
 "#;
         let f = Fleet::parse(w, EXAMPLE).unwrap();
-        assert_eq!(f.pools["lead"].skill, "lead", "features/ defaults to lead");
-        assert_eq!(f.pools["fast"].skill, "worker", "everything else to worker");
-        assert_eq!(f.pools["review"].skill, "lead", "a pool may say so itself");
-        let bad = w.replace("skill = \"lead\"", "skill = \"leader\"");
+        for p in ["docs", "fast", "review"] {
+            assert_eq!(f.pools[p].skill, "worker", "{p}: every pool is a worker");
+        }
+        let bad = w.replace("skill = \"worker\"", "skill = \"leader\"");
         let e = Fleet::parse(&bad, EXAMPLE).unwrap_err();
         assert!(
-            e.contains("no skill `leader`") && e.contains("worker, lead, client"),
+            e.contains("no skill `leader`") && e.contains("worker, lead"),
             "{e}"
         );
+        // The lead skill is for whoever leads, never a pool (25).
+        for name in ["lead", "client"] {
+            let bad = w.replace("skill = \"worker\"", &format!("skill = \"{name}\""));
+            let e = Fleet::parse(&bad, EXAMPLE).unwrap_err();
+            assert!(e.contains("no lead worker"), "{e}");
+        }
     }
 
     #[test]
@@ -686,18 +700,6 @@ keywords = ["rust"]
                 "whole segment",
             ),
             (
-                "[pool.a]\nmodel = \"haiku\"\nselect = \"**\"",
-                "only the lead pool takes",
-            ),
-            (
-                "[pool.a]\nmodel = \"haiku\"\nselect = [\"*/**\"]",
-                "add \"!*/features/\"",
-            ),
-            (
-                "[pool.a]\nmodel = \"haiku\"\nselect = \"features/x/\"",
-                "only the lead pool takes",
-            ),
-            (
                 "[pool.a]\nmodel = \"haiku\"\nselect = [\"!work/\"]",
                 "not an exclusion",
             ),
@@ -735,23 +737,21 @@ select = "features/"
     }
 
     #[test]
-    fn every_projects_features_is_the_leads() {
+    fn a_pool_on_features_is_a_leftover_lead_and_warns() {
         let head = "[fleet]\nname = \"dev\"\nmodels = \"m\"\n";
-        let ok = |p: &str| Fleet::parse(&format!("{head}{p}"), EXAMPLE);
-        let f = ok("[pool.lead]\nmodel = \"opus\"\nselect = \"*/features/\"\n[pool.w]\nmodel = \"haiku\"\nselect = \"*/work/\"").unwrap();
-        assert_eq!(f.pools["lead"].skill, "lead");
-        assert_eq!(f.pools["w"].skill, "worker");
-        let f = ok("[pool.shop]\nmodel = \"opus\"\nselect = \"shop/features/\"").unwrap();
-        assert_eq!(f.pools["shop"].skill, "lead");
-        for (select, want) in [
-            ("\"shop/\"", "!shop/features/"),
-            ("[\"**\", \"!features/\"]", "!*/features/"),
-            ("\"**\"", "!features/"),
-        ] {
-            let e = ok(&format!("[pool.a]\nmodel = \"haiku\"\nselect = {select}")).unwrap_err();
-            assert!(e.contains(want), "{select}: {e}");
+        let ok = |p: &str| Fleet::parse(&format!("{head}{p}"), EXAMPLE).unwrap();
+        for select in ["\"features/\"", "\"*/features/\"", "\"shop/features/\""] {
+            let f = ok(&format!("[pool.lead]\nmodel = \"opus\"\nselect = {select}"));
+            let w = f.warnings();
+            assert_eq!(w.len(), 1, "{select}");
+            assert!(w[0].contains("pool `lead` takes features"), "{}", w[0]);
+            assert_eq!(f.pools["lead"].skill, "worker");
         }
-        assert!(ok("[pool.a]\nmodel = \"haiku\"\nselect = [\"shop/\", \"!*/features/\"]").is_ok());
+        // Any pool may reach features now; only one that names them warns.
+        for select in ["\"**\"", "\"shop/\"", "\"*/work/\"", "\"featuresx/\""] {
+            let f = ok(&format!("[pool.a]\nmodel = \"haiku\"\nselect = {select}"));
+            assert!(f.warnings().is_empty(), "{select}");
+        }
     }
 
     #[test]
