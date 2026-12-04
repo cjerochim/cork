@@ -160,7 +160,7 @@ pub fn daemons_for(db: &Path) -> Vec<i32> {
             .map(|a| String::from_utf8_lossy(a).into_owned())
             .collect();
         // A zombie has an empty cmdline, so it does not count.
-        if args.iter().any(|a| a == "serve") && args.iter().any(|a| a == &db) {
+        if args.iter().any(|a| a == "board") && args.iter().any(|a| a == &db) {
             out.push(pid);
         }
     }

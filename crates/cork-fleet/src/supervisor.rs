@@ -1,10 +1,10 @@
-//! `cork workers up`: the supervisor and dispatcher (HANDOFF 16.4, 16.5).
+//! `cork team up`: the supervisor and dispatcher (HANDOFF 16.4, 16.5).
 //!
 //! The supervisor is a plain client. It follows `/events` for its pools'
 //! channels, lists ready tasks oldest first, and gives each to a free worker
 //! of the cheapest pool that covers it. A worker is one child,
 //! `cork --as <fleet>-<pool>-<n> tasks run <id> -- <command>`, so draining
-//! needs nothing from `tasks run`: a worker that is not given a new task
+//! needs nothing from `task run`: a worker that is not given a new task
 //! simply stops. Leases protect the work; the supervisor only keeps the
 //! head count.
 
@@ -373,7 +373,7 @@ pub async fn run(o: Options) -> Result<i32, String> {
                 write_record(&shared.home, &st, true);
             }
             _ => eprintln!(
-                "cork workers: fleet {} up as {} with {} pools; control socket {}",
+                "cork team: fleet {} up as {} with {} pools; control socket {}",
                 st.fleet.name,
                 me.person,
                 st.pools.len(),
@@ -386,7 +386,7 @@ pub async fn run(o: Options) -> Result<i32, String> {
         let channels = board_channels(&shared).await;
         let st = shared.state.lock().await;
         for o in pool_overlaps(&st, &channels) {
-            eprintln!("cork workers: {o}");
+            eprintln!("cork team: {o}");
         }
     }
 
@@ -398,7 +398,7 @@ pub async fn run(o: Options) -> Result<i32, String> {
             .await
             .map_err(|e| format!("metrics on 127.0.0.1:{port}: {e}"))?;
         eprintln!(
-            "cork workers: metrics on http://{}/metrics",
+            "cork team: metrics on http://{}/metrics",
             l.local_addr().map_err(|e| e.to_string())?
         );
         tokio::spawn(serve_metrics(shared.clone(), l));
@@ -427,7 +427,7 @@ pub async fn run(o: Options) -> Result<i32, String> {
             write_record(&shared.home, &st, false);
         }
     }
-    eprintln!("cork workers: fleet stopped");
+    eprintln!("cork team: fleet stopped");
     Ok(0)
 }
 
@@ -844,7 +844,7 @@ fn start(
     let mut cmd = tokio::process::Command::new(&shared.cork_exe);
     cmd.arg("--as")
         .arg(&w.profile)
-        .args(["tasks", "run", task_id]);
+        .args(["task", "run", task_id]);
     if let Some(l) = spec.lease {
         cmd.arg("--lease").arg(format!("{}ms", l.as_millis()));
     }
@@ -898,7 +898,7 @@ fn start(
         Ok(c) => c,
         Err(e) => {
             let msg = format!("could not start {}: {e}", shared.cork_exe.display());
-            eprintln!("cork workers: {msg}");
+            eprintln!("cork team: {msg}");
             crashed(st, pool_name, i, msg);
             return;
         }
@@ -915,10 +915,7 @@ fn start(
     });
     st.inflight
         .insert(task_id.to_string(), (pool_name.to_string(), slot));
-    eprintln!(
-        "cork workers: {profile} ({}) takes {task_id}",
-        spec.model.name
-    );
+    eprintln!("cork team: {profile} ({}) takes {task_id}", spec.model.name);
     tokio::spawn(watch(
         shared.clone(),
         child,
@@ -1029,7 +1026,7 @@ async fn watch(
         (None, Some(s)) => format!("signal {s}"),
         _ => "unknown exit".to_string(),
     };
-    eprintln!("cork workers: {profile} finished {task_id}: {what}");
+    eprintln!("cork team: {profile} finished {task_id}: {what}");
     match outcome {
         Outcome::Success => {
             p.workers[i].backoff = FIRST_BACKOFF;
@@ -1093,7 +1090,7 @@ fn crashed(st: &mut State, pool: &str, i: usize, msg: String) {
     if p.crashes.len() >= CRASH_LIMIT && p.paused.is_none() {
         *st.crash_loops.entry(pool.to_string()).or_default() += 1;
         let p = st.pools.get_mut(pool).expect("pool");
-        eprintln!("cork workers: pool {pool} paused after {CRASH_LIMIT} crashes in 60 s: {msg}");
+        eprintln!("cork team: pool {pool} paused after {CRASH_LIMIT} crashes in 60 s: {msg}");
         p.paused = Some(msg);
     }
 }
@@ -1136,7 +1133,7 @@ async fn announce(shared: &Shared) {
             data: None,
         };
         if let Err(e) = client.post_message(FLEET_CHANNEL, &m, None).await {
-            eprintln!("cork workers: could not post to {FLEET_CHANNEL}: {e}");
+            eprintln!("cork team: could not post to {FLEET_CHANNEL}: {e}");
         }
     }
 }
@@ -1225,7 +1222,7 @@ async fn post_roster(shared: &Shared, up: bool) {
     match client.post_message(FLEET_CHANNEL, &m, None).await {
         // Remember it only once it landed, so a board that was down hears it later.
         Ok(_) => shared.state.lock().await.posted_roster = Some(r),
-        Err(e) => eprintln!("cork workers: could not post the roster to {FLEET_CHANNEL}: {e}"),
+        Err(e) => eprintln!("cork team: could not post the roster to {FLEET_CHANNEL}: {e}"),
     }
 }
 
@@ -1815,10 +1812,10 @@ async fn signals(shared: Arc<Shared>) {
         }
         let mut st = shared.state.lock().await;
         let how = if st.shutdown.is_some() {
-            eprintln!("cork workers: stopping every worker now");
+            eprintln!("cork team: stopping every worker now");
             Shutdown::Now
         } else {
-            eprintln!("cork workers: draining; signal again to stop now");
+            eprintln!("cork team: draining; signal again to stop now");
             Shutdown::Drain
         };
         down(&mut st, how);

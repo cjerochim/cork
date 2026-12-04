@@ -1,4 +1,4 @@
-//! `cork stats` (HANDOFF 18): metrics derived by replaying the event log.
+//! `cork board stats` (HANDOFF 18): metrics derived by replaying the event log.
 //!
 //! Two kinds of data, kept apart:
 //!
@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub type Millis = i64;
 
-/// The label on a retry made by `cork tasks escalate` (16.7).
+/// The label on a retry made by `cork task escalate` (16.7).
 pub const RETRY_OF: &str = "retry_of";
 /// The label children of a feature carry (17).
 pub const PARENT: &str = "parent";

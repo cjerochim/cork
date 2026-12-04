@@ -1,6 +1,6 @@
 //! The agent skills built into Cork (HANDOFF 22): how to work with the board,
 //! one per role. Every way of reaching a skill reads this table: a pool's
-//! `skill =` (the wrapper hands it over as `$CORK_SKILL`), `cork skill <name>`,
+//! `skill =` (the wrapper hands it over as `$CORK_SKILL`), `cork skill show <name>`,
 //! `cork skill install <name>` and the board's `/skills/<name>`. So a skill
 //! always matches the `cork` that serves it, and nothing is copied.
 
@@ -66,7 +66,7 @@ pub fn llms_txt(base: &str) -> String {
     );
     for k in SKILLS {
         s.push_str(&format!(
-            "- [{}]({base}/skills/{}): {}. Also `cork skill {}`.\n",
+            "- [{}]({base}/skills/{}): {}. Also `cork skill show {}`.\n",
             k.name, k.name, k.summary, k.name
         ));
     }

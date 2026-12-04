@@ -625,7 +625,7 @@ fn plan_order(req: &PlanReq) -> Result<Vec<usize>> {
         }
         if !t.needs.is_empty() {
             return Err(BoardError::invalid(format!(
-                "plan task `{}`: `needs` is turned into labels by the client (cork tasks create --file)",
+                "plan task `{}`: `needs` is turned into labels by the client (cork task create --file)",
                 t.key
             )));
         }

@@ -1,4 +1,4 @@
-//! `cork tasks escalate <id>`: retry a struggling task one tier up, from the
+//! `cork task escalate <id>`: retry a struggling task one tier up, from the
 //! branch the earlier attempt left (HANDOFF 16.7). Safe to re-run: the
 //! write carries an idempotency key made from the old task's id.
 //!
@@ -108,7 +108,7 @@ pub async fn escalate(
 }
 
 /// Attempts, claimers, the last failure, and progress posts from claim
-/// holders and people (as `tasks run` trusts them for CORK_PREVIOUS).
+/// holders and people (as `task run` trusts them for CORK_PREVIOUS).
 fn trail(t: &TaskOut, history: &Value, thread: &Value) -> Trail {
     let mut out = Trail {
         reason: t.task.reason.clone(),

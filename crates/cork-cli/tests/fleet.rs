@@ -66,7 +66,7 @@ impl Fleet {
         let log = std::fs::File::create(e.home().join(format!("{name}.log"))).unwrap();
         let child = e
             .cmd()
-            .args(["workers", "up", "--config"])
+            .args(["team", "up", "--config"])
             .arg(&config)
             .stdout(log.try_clone().unwrap())
             .stderr(log)
@@ -78,7 +78,7 @@ impl Fleet {
             child,
         };
         let deadline = Instant::now() + Duration::from_secs(15);
-        while e.run(&["workers", "status", "--fleet", name]).status.code() != Some(0) {
+        while e.run(&["team", "status", "--fleet", name]).status.code() != Some(0) {
             assert!(
                 Instant::now() < deadline,
                 "fleet {name} did not start:\n{}",
@@ -94,7 +94,7 @@ impl Fleet {
     }
 
     fn status(&self, e: &Env) -> Value {
-        e.json(&["workers", "status", "--fleet", &self.name])
+        e.json(&["team", "status", "--fleet", &self.name])
     }
 
     fn pool(&self, e: &Env, pool: &str) -> Value {
@@ -108,7 +108,7 @@ impl Fleet {
     }
 
     fn ctl(&self, e: &Env, args: &[&str]) -> String {
-        let mut a = vec!["workers"];
+        let mut a = vec!["team"];
         a.extend_from_slice(args);
         a.extend_from_slice(&["--fleet", &self.name]);
         e.ok(&a)
@@ -135,13 +135,13 @@ fn until(what: &str, within: Duration, mut f: impl FnMut() -> bool) {
 }
 
 fn create(e: &Env, channel: &str, text: &str, extra: &[&str]) -> String {
-    let mut a = vec!["tasks", "create", channel, text];
+    let mut a = vec!["task", "create", channel, text];
     a.extend_from_slice(extra);
     e.ok(&a)
 }
 
 fn history(e: &Env, id: &str) -> Vec<Value> {
-    e.json(&["tasks", "history", id])["events"]
+    e.json(&["task", "history", id])["events"]
         .as_array()
         .unwrap()
         .clone()
@@ -294,10 +294,10 @@ fn scale_up_puts_new_workers_to_work() {
         t.elapsed()
     );
     // Outside min and max is refused.
-    let o = e.run(&["workers", "scale", "strong", "+3", "--fleet", "u"]);
+    let o = e.run(&["team", "scale", "strong", "+3", "--fleet", "u"]);
     assert_eq!(o.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&o.stderr).contains("max 6"));
-    e.run(&["workers", "scale", "strong", "-9", "--fleet", "u"]);
+    e.run(&["team", "scale", "strong", "-9", "--fleet", "u"]);
 }
 
 #[test]
@@ -394,7 +394,7 @@ fn routing_by_keyword_never_breaks_coverage_and_keeps_fifo() {
         assert_eq!(order, sorted, "pool {pool} took tasks out of order");
     }
     assert_eq!(e.state(&raw), "ready");
-    let text = e.ok(&["workers", "status", "--fleet", "k"]);
+    let text = e.ok(&["team", "status", "--fleet", "k"]);
     assert!(
         text.contains("unmatched: 1 ready tasks no pool covers"),
         "{text}"
@@ -444,15 +444,15 @@ fn a_crash_loop_pauses_only_its_pool() {
     e.wait_state(&g, "completed", Duration::from_secs(10));
     // One message names the pool. (The fleet's rosters share the channel.)
     until("the fleet message", Duration::from_secs(5), || {
-        let page = e.json(&["read", "cork/fleet"]);
-        let paused: Vec<&Value> = page["messages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|m| m["labels"]["fleet.roster"].is_null())
+        let log = e.ok(&["debug", "export", "--channel", "cork/fleet"]);
+        let paused: Vec<Value> = log
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .filter(|ev| ev["type"] == "MessagePosted")
+            .filter(|ev| !ev.to_string().contains("fleet.roster"))
             .collect();
         paused.len() == 1
-            && paused[0]["text"]
+            && paused[0]["data"]["text"]
                 .as_str()
                 .unwrap()
                 .contains("pool bad is paused")
@@ -518,8 +518,8 @@ fn reload_moves_a_pool_to_a_new_model() {
     let second = create(&e, "work", "second", &[]);
     e.wait_state(&first, "completed", Duration::from_secs(10));
     e.wait_state(&second, "completed", Duration::from_secs(10));
-    let r1 = e.json(&["tasks", "show", &first])["task"]["result"].clone();
-    let r2 = e.json(&["tasks", "show", &second])["task"]["result"].clone();
+    let r1 = e.json(&["task", "show", &first])["task"]["result"].clone();
+    let r2 = e.json(&["task", "show", &second])["task"]["result"].clone();
     assert_eq!(
         r1.as_str().unwrap().trim(),
         "haiku did it",
@@ -528,7 +528,7 @@ fn reload_moves_a_pool_to_a_new_model() {
     assert_eq!(r2.as_str().unwrap().trim(), "sonnet did it");
     // A broken config is refused and the running one kept.
     std::fs::write(&f.config, "[fleet]\nname = \"l\"\nmodels = \"models.toml\"\n[pool.p]\nmodel = \"gpt\"\nselect = \"w\"\n").unwrap();
-    let o = e.run(&["workers", "reload", "--fleet", "l"]);
+    let o = e.run(&["team", "reload", "--fleet", "l"]);
     assert_eq!(o.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&o.stderr).contains("kept the running config"));
 }
@@ -565,7 +565,7 @@ fn down_drains_and_down_now_releases() {
     let _x = Fleet::up(&e, "x", "");
     let o = e
         .cmd()
-        .args(["workers", "up", "--config"])
+        .args(["team", "up", "--config"])
         .arg(e.home().join("x.toml"))
         .stdout(Stdio::null())
         .output()
@@ -683,7 +683,7 @@ fn escalation_scenario_retries_one_tier_up_from_the_old_branch() {
     assert_eq!(claimers(&history(&e, &old)), vec!["e-fast-1"]);
     // 3. The decision: who covers it one tier up?
     let m = e.json(&[
-        "workers",
+        "team",
         "match",
         "--needs",
         "typescript,large-context,tier-2",
@@ -700,7 +700,7 @@ fn escalation_scenario_retries_one_tier_up_from_the_old_branch() {
     assert_eq!(m["choice"]["pool"], "mid");
     // 4. The handover, twice, as a lead that lost its place would.
     let first = e.json(&[
-        "tasks",
+        "task",
         "escalate",
         &old,
         "--needs",
@@ -709,7 +709,7 @@ fn escalation_scenario_retries_one_tier_up_from_the_old_branch() {
         &cfg,
     ]);
     let again = e.json(&[
-        "tasks",
+        "task",
         "escalate",
         &old,
         "--needs",
@@ -720,13 +720,13 @@ fn escalation_scenario_retries_one_tier_up_from_the_old_branch() {
     assert_eq!(first["retry"], again["retry"], "no second retry");
     assert_eq!(first["tier"], 2);
     let retry = first["retry"].as_str().unwrap().to_string();
-    let list = e.json(&["tasks", "list", "--label", &format!("retry_of={old}")]);
+    let list = e.json(&["task", "list", "--label", &format!("retry_of={old}")]);
     assert_eq!(list["tasks"].as_array().unwrap().len(), 1);
     // 5. The finish: a tier 2 profile continues from the old branch.
     e.wait_state(&retry, "completed", Duration::from_secs(20));
     let h = history(&e, &retry);
     assert_eq!(claimers(&h), vec!["e-mid-1"]);
-    let t = e.json(&["tasks", "show", &retry]);
+    let t = e.json(&["task", "show", &retry]);
     assert_eq!(
         t["task"]["result"].as_str().unwrap().trim(),
         format!("sonnet continued from cork/{old}/1")
@@ -734,7 +734,7 @@ fn escalation_scenario_retries_one_tier_up_from_the_old_branch() {
     assert_eq!(t["task"]["labels"]["parent"], feature.as_str());
     assert_eq!(t["task"]["labels"]["needs.tier-2"], "yes");
     // The board links both ways (HANDOFF 6.8.3): no reply is needed.
-    let shown = e.json(&["tasks", "show", &old]);
+    let shown = e.json(&["task", "show", &old]);
     assert_eq!(shown["task"]["replaced_by"], retry.as_str());
     assert_eq!(
         shown["task"]["state"], "failed",
@@ -742,11 +742,11 @@ fn escalation_scenario_retries_one_tier_up_from_the_old_branch() {
     );
     assert_eq!(t["task"]["replaces"], old.as_str());
     // Both children show under the feature.
-    let kids = e.json(&["tasks", "list", "--label", &parent]);
+    let kids = e.json(&["task", "list", "--label", &parent]);
     assert_eq!(kids["tasks"].as_array().unwrap().len(), 2);
     // Finished work is never redone through a replacement (HANDOFF 6.8.3);
     // the tier limits are covered in cork-fleet's escalation tests.
-    e.expect(3, &["tasks", "escalate", &retry, "--config", &cfg]);
+    e.expect(3, &["task", "escalate", &retry, "--config", &cfg]);
 }
 
 #[test]
@@ -754,10 +754,10 @@ fn escalating_a_ready_task_cancels_it() {
     let e = Env::new();
     std::fs::write(e.home().join("models.toml"), ESCALATION_MODELS).unwrap();
     let old = create(&e, "parked", "write docs", &["--needs", "docs"]);
-    let r = e.json(&["tasks", "escalate", &old]);
+    let r = e.json(&["task", "escalate", &old]);
     assert_eq!(r["canceled_old"], true);
     assert_eq!(e.state(&old), "canceled");
-    let t = e.json(&["tasks", "show", &old]);
+    let t = e.json(&["task", "show", &old]);
     assert_eq!(t["task"]["replaced_by"], r["retry"]);
 }
 
@@ -821,7 +821,7 @@ fn the_supervisor_serves_metrics_with_the_usage_its_workers_report() {
     );
 
     // Each attempt also posted its usage reply on the board.
-    let t = e.json(&["read", &ids[0]]);
+    let t = e.json(&["task", "read", &ids[0]]);
     let u: Vec<&Value> = t["replies"]
         .as_array()
         .unwrap()
@@ -848,7 +848,7 @@ fn pattern_pools_route_report_overlaps_and_explain() {
     let l = create(&e, "docs/login", "write it", &[]);
     for (id, who) in [(&t, "haiku"), (&g, "sonnet"), (&l, "opus")] {
         e.wait_state(id, "completed", Duration::from_secs(15));
-        let r = e.json(&["tasks", "show", id])["task"]["result"].clone();
+        let r = e.json(&["task", "show", id])["task"]["result"].clone();
         assert_eq!(r.as_str().unwrap().trim(), format!("{who} did it"));
     }
 
@@ -863,14 +863,14 @@ fn pattern_pools_route_report_overlaps_and_explain() {
         o,
         ["general and tests overlap on work/api/tests; tests wins (cheaper)"]
     );
-    let text = e.ok(&["workers", "status", "--fleet", "pat"]);
+    let text = e.ok(&["team", "status", "--fleet", "pat"]);
     assert!(text.contains("tests wins (cheaper)"), "{text}");
     assert!(text.contains("on **,!docs/"), "{text}");
     let msg = f.ctl(&e, &["reload"]);
     assert!(msg.contains("general and tests overlap"), "{msg}");
 
     let cfg = format!("--config={}", f.config.display());
-    let out = e.ok(&["workers", "match", &t, &cfg]);
+    let out = e.ok(&["team", "match", &t, &cfg]);
     assert!(
         out.contains("task in work/api/tests, needs nothing"),
         "{out}"
@@ -888,7 +888,7 @@ fn pattern_pools_route_report_overlaps_and_explain() {
         "{out}"
     );
     let out = e.ok(&[
-        "workers",
+        "team",
         "match",
         "--channel",
         "docs/x",
@@ -905,7 +905,7 @@ fn pattern_pools_route_report_overlaps_and_explain() {
 
 /// The roster messages the fleet posted to `cork/fleet`, oldest first.
 fn rosters(e: &Env) -> Vec<Value> {
-    e.ok(&["export"])
+    e.ok(&["board", "export"])
         .lines()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
         .filter(|ev| {

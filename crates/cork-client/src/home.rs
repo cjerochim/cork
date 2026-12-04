@@ -21,13 +21,13 @@ pub fn cork_home() -> PathBuf {
     base.join("cork")
 }
 
-/// What `cork serve` writes once it is listening (mode 0600).
+/// What `cork board up` writes once it is listening (mode 0600).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DaemonInfo {
     pub url: String,
     pub port: u16,
     pub token: String,
-    /// The daemon's process id, for `cork serve stop` (21.2). Older
+    /// The daemon's process id, for `cork board down` (21.2). Older
     /// daemons wrote none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pid: Option<u32>,
@@ -198,14 +198,14 @@ pub async fn connect(c: &Connect) -> Result<Client> {
     Err(ClientError::new(
         "transport",
         format!(
-            "started `cork serve` but it did not answer within 5 s (see {})",
+            "started the board but it did not answer within 5 s (see {})",
             c.home.join("serve.log").display()
         ),
     ))
 }
 
 /// Re-read `daemon.json` and connect without starting anything. Used by
-/// `tasks run` while it holds a task.
+/// `task run` while it holds a task.
 pub async fn reconnect(c: &Connect) -> Option<Client> {
     if let Some((url, token)) = remote() {
         return Some(Client::new(&url, &token, c.profile.clone()));
@@ -241,7 +241,7 @@ async fn check_version(client: &Client) -> Result<()> {
     Ok(())
 }
 
-/// Start `cork serve` in the background, detached, logging to `serve.log`.
+/// Start the board in the background, detached, logging to `serve.log`.
 fn start_daemon(home: &Path) -> Result<()> {
     let exe = std::env::current_exe().map_err(|e| ClientError::new("internal", e.to_string()))?;
     std::fs::create_dir_all(home).map_err(|e| ClientError::new("internal", e.to_string()))?;
@@ -251,7 +251,7 @@ fn start_daemon(home: &Path) -> Result<()> {
         .open(home.join("serve.log"))
         .map_err(|e| ClientError::new("internal", e.to_string()))?;
     let mut cmd = std::process::Command::new(exe);
-    cmd.arg("serve")
+    cmd.args(["board", "up", "--foreground"])
         .arg("--db")
         .arg(home.join("cork.db"))
         .env("CORK_HOME", home)
@@ -267,7 +267,7 @@ fn start_daemon(home: &Path) -> Result<()> {
         cmd.process_group(0);
     }
     cmd.spawn()
-        .map_err(|e| ClientError::new("internal", format!("could not start cork serve: {e}")))?;
+        .map_err(|e| ClientError::new("internal", format!("could not start the board: {e}")))?;
     Ok(())
 }
 

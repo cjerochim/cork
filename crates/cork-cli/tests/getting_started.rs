@@ -46,7 +46,7 @@ fn down(e: &Env, mut fleet: Child) {
 }
 
 fn total(e: &Env) -> Value {
-    e.json(&["stats"])["total"].clone()
+    e.json(&["board", "stats"])["total"].clone()
 }
 
 fn close(v: &Value, want: f64) -> bool {
@@ -100,7 +100,7 @@ fn init_then_team_up_runs_the_dummy_team_with_no_flags() {
                 dir,
                 &[
                     "--json",
-                    "tasks",
+                    "task",
                     "create",
                     "work",
                     &format!("Say hello {i}"),
@@ -135,9 +135,7 @@ fn init_here_writes_into_this_folder() {
     let o = run_in(&e, elsewhere.path(), &["init", "--global"]);
     assert_eq!(o.status.code(), Some(0), "{o:?}");
     assert!(e.home().join("teams.toml").is_file());
-    // Found from any folder, through the home; `workers` is another name.
-    let o = run_in(&e, elsewhere.path(), &["workers", "keywords"]);
-    assert_eq!(o.status.code(), Some(0), "{o:?}");
+    // Found from any folder, through the home.
     let o = run_in(&e, elsewhere.path(), &["team", "keywords"]);
     assert_eq!(o.status.code(), Some(0), "{o:?}");
     assert!(String::from_utf8_lossy(&o.stdout).contains("general"));
@@ -146,35 +144,35 @@ fn init_here_writes_into_this_folder() {
 #[test]
 fn serve_detach_status_and_stop() {
     let e = Env::new();
-    assert_eq!(e.run(&["serve", "status"]).status.code(), Some(1));
+    assert_eq!(e.run(&["board", "status"]).status.code(), Some(1));
     // Stopping nothing is fine.
-    e.ok(&["serve", "stop"]);
+    e.ok(&["board", "down"]);
 
-    let out = e.ok(&["serve", "--detach"]);
+    let out = e.ok(&["board", "up"]);
     assert!(out.contains("running on http://localhost:"), "{out}");
     assert_eq!(e.daemons().len(), 1);
     // A second --detach starts nothing.
-    let again = e.ok(&["serve", "--detach"]);
+    let again = e.ok(&["board", "up"]);
     assert!(again.starts_with("already running"), "{again}");
     assert_eq!(e.daemons().len(), 1);
 
-    let s = e.json(&["serve", "status"]);
+    let s = e.json(&["board", "status"]);
     assert_eq!(s["running"], true);
     assert!(s["url"].as_str().unwrap().starts_with("http://localhost:"));
     assert!(s["pid"].as_u64().is_some());
     assert!(s["db"].as_str().unwrap().ends_with("cork.db"));
 
-    let link = e.ok(&["inspect", "--no-open"]);
+    let link = e.ok(&["board", "open", "--no-open"]);
     assert!(link.starts_with("http://localhost:"), "{link}");
     // The daemon answers to localhost as well as 127.0.0.1.
-    e.ok(&["tasks", "create", "work", "still here"]);
+    e.ok(&["task", "create", "work", "still here"]);
 
-    let out = e.ok(&["serve", "stop"]);
+    let out = e.ok(&["board", "down"]);
     assert!(out.starts_with("stopped"), "{out}");
     until("the daemon to exit", Duration::from_secs(10), || {
         e.daemons().is_empty()
     });
-    assert_eq!(e.run(&["serve", "status"]).status.code(), Some(1));
+    assert_eq!(e.run(&["board", "status"]).status.code(), Some(1));
 }
 
 /// What `claude -p --output-format json` prints at the end, cut down.
@@ -207,14 +205,14 @@ model = "fake-claude"
     let o = run_in(
         &e,
         dir,
-        &["--json", "tasks", "create", "work", "Add hello.txt"],
+        &["--json", "task", "create", "work", "Add hello.txt"],
     );
     assert_eq!(o.status.code(), Some(0), "{o:?}");
     let v: Value = serde_json::from_slice(&o.stdout).unwrap();
     assert_eq!(v["task"]["channel"], "usage/work");
     let id = v["task"]["id"].as_str().unwrap().to_string();
     e.wait_state(&id, "completed", Duration::from_secs(30));
-    let shown = e.json(&["tasks", "show", &id]);
+    let shown = e.json(&["task", "show", &id]);
     assert_eq!(shown["task"]["result"], "made hello.txt", "{shown}");
     let t = total(&e);
     assert_eq!(t["usage"]["reported"], 1, "{t}");

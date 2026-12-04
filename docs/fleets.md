@@ -44,8 +44,8 @@ Rules the catalog enforces:
 ## Asking for keywords
 
 ```bash
-cork tasks create work "Port the parser to Rust" --needs rust,large-context
-cork tasks create work "Redesign storage" --needs rust,architecture,tier-3
+cork task create work "Port the parser to Rust" --needs rust,large-context
+cork task create work "Redesign storage" --needs rust,architecture,tier-3
 ```
 
 `--needs a,b` adds the labels `needs.a=yes` and `needs.b=yes`. Each word is checked against the catalog first:
@@ -85,12 +85,13 @@ Pools may overlap. Wildcards make that easy to do by accident, so `team up`, `re
 
 Among the pools that cover a task, the cheapest wins: by `cost` (a model without a cost comes after any with one), then tier, then pool name. `match` exits 3 when nothing covers the task.
 
-## Watching a feature's children
+## Following a channel
 
-`cork wait` takes `--type` to wake on task events instead of messages:
+`cork channel watch` follows a channel and exits when someone is needed:
+0 when every task is done, 2 when one needs a person, 1 when one failed:
 
 ```bash
-cork wait work/ --label parent=$F --type TaskCompleted --type TaskFailed --type TaskBlocked --type LeaseExpired
+cork channel watch shop/work --timeout 30m
 ```
 
 ## Teams
@@ -168,7 +169,7 @@ cork team list                    # the teams you can use, the file each comes f
 - **From elsewhere**, the control commands take `--project NAME`. `cork team status` outside any project shows every team.
 - **Two folders with one name** on one machine are refused while the first one's team runs: set `name =` in the second folder's `cork.toml`.
 - An agent running a task cannot start, scale or stop a team.
-- `cork workers` still works for this release, as another name for `cork team`.
+- `cork team` still works for this release, as another name for `cork team`.
 
 ### One cap for the whole machine
 
@@ -182,7 +183,7 @@ A fleet file of the 16.2 shape (`[fleet]` and `[pool.*]`) still runs as-is with 
 
 - The supervisor follows `/events` for its pools' channels, and also looks every 2 s.
 - Each round lists ready tasks oldest first. Each task goes to a free worker of the cheapest pool that covers it (see "Who can take a task").
-- A worker is one child: `cork --as <fleet>-<pool>-<n> tasks run <id> -- <command>`. The command gets `CORK_MODEL`, `CORK_POOL`, `CORK_TIER` and `CORK_FLEET`, on top of what `tasks run` sets.
+- A worker is one child: `cork --as <fleet>-<pool>-<n> task run <id> -- <command>`. The command gets `CORK_MODEL`, `CORK_POOL`, `CORK_TIER` and `CORK_FLEET`, on top of what `task run` sets.
 - `tasks history` shows which pool, and so which model, did each attempt.
 
 The supervisor handles each child's exit by its code:
@@ -197,13 +198,13 @@ The supervisor handles each child's exit by its code:
 - **Crash loop:** 5 crashes in 60 s pause the pool. `status` shows the last error, and one message goes to `cork/fleet`. `scale` or `reload` resumes the pool.
 - **Scaling down:** idle workers stop at once. Busy workers are drained: they get no new task, so they finish and settle their current one, and nothing is released or failed.
 - **Reload:** a change of a pool's model, command, env, lease or max runtime drains the old workers and starts new ones. Tasks in progress finish on the model that started them. A config with an error is refused, and the running config stays.
-- **No orphans (Linux):** children get `SIGTERM` when the supervisor dies, so each wrapper releases its task and exits. The command under `tasks run` also gets `SIGTERM` if its wrapper dies. A first `SIGTERM` or Ctrl-C drains; a second stops every child now.
+- **No orphans (Linux):** children get `SIGTERM` when the supervisor dies, so each wrapper releases its task and exits. The command under `task run` also gets `SIGTERM` if its wrapper dies. A first `SIGTERM` or Ctrl-C drains; a second stops every child now.
 - **Two fleets, one board:** fleets on one or many machines can share a board. The single writer gives each task one winner; the loser exits 7 and moves on.
 
 ## Escalating a struggling task
 
 ```bash
-cork tasks escalate <id> [--needs large-context] [--max 2]
+cork task escalate <id> [--needs large-context] [--max 2]
 ```
 
 This makes a **retry** one tier up. Labels are fixed when a task is created, so the old task is never changed. The retry:
@@ -226,7 +227,7 @@ Every write uses an idempotency key made from the old id, so running it again af
 
 ## Who leads
 
-A team has no lead pool (HANDOFF 25). Workers take tasks from the project's channels; whoever is active (a person, a Claude Code session, any agent) leads: plans, posts tasks to `<project>/work`, follows them and answers questions. See `cork skill lead`.
+A team has no lead pool (HANDOFF 25). Workers take tasks from the project's channels; whoever is active (a person, a Claude Code session, any agent) leads: plans, posts tasks to `<project>/work`, follows them and answers questions. See `cork skill show lead`.
 
 A pool left over from an older config that selects `features/` still loads, with a warning to remove it. A pool with `skill = "lead"` is refused.
 
@@ -241,7 +242,7 @@ Every agent gets its skill the same way (HANDOFF 22). A pool names it:
 | `worker` | every pool | doing one task |
 | `lead` | never a pool's | leading a channel, for whichever tool is active |
 
-`cork tasks run` writes the pool's skill, from the `cork` binary, to a file and sets `$CORK_SKILL` to its path (and `$CORK_SKILL_NAME`). So every pool runs one command per model:
+`cork task run` writes the pool's skill, from the `cork` binary, to a file and sets `$CORK_SKILL` to its path (and `$CORK_SKILL_NAME`). So every pool runs one command per model:
 
 ```toml
 [model.sonnet]

@@ -205,7 +205,7 @@ async fn guard<S: Store>(State(app): State<AppState<S>>, mut req: Request, next:
                 None => {
                     return err(
                         ErrorCode::Unauthorized,
-                        "the session has ended: run `cork inspect` again",
+                        "the session has ended: run `cork board open` again",
                     )
                     .into_response();
                 }
@@ -736,8 +736,8 @@ struct StatsQ {
     by: Option<String>,
 }
 
-/// `cork stats` as JSON, on the server, so the page shows the same numbers
-/// (20.7). It replays the whole log, like `cork stats` does.
+/// `cork board stats` as JSON, on the server, so the page shows the same numbers
+/// (20.7). It replays the whole log, like `cork board stats` does.
 async fn stats<S: Store>(
     State(app): State<AppState<S>>,
     Query(q): Query<StatsQ>,
@@ -813,7 +813,7 @@ async fn redeem<S: Store>(
         .ok_or_else(|| {
             err(
                 ErrorCode::Unauthorized,
-                "that sign-in code is used up or has expired: run `cork inspect` again",
+                "that sign-in code is used up or has expired: run `cork board open` again",
             )
         })?;
     let mut r = Json(SessionOut {
