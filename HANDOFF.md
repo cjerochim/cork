@@ -2200,3 +2200,131 @@ Agents run by a team (`CORK_TASK` set) cannot start, scale or stop a team, as th
 9. Migration: a 0.3.0 home with `workers.toml` and `projects.toml` gets a working `teams.toml` and one printed `cork team up` line per folder, and no file in a project folder is touched.
 10. `cork team up`, `scale`, `drain`, `reload` and `down` refuse under `CORK_TASK`.
 11. Machine cap: with `max_workers = 2` and two teams of 3 dummy workers each, never more than 2 tasks run at once, and a team shows as waiting. A slot is freed when its holder ends. A team below its `min`, then the longest waiting, gets the next free slot. A `max_workers` at the top of a `cork.toml` is refused.
+
+## 25. Hand over, own it, follow it
+
+**Status (2026-12-04):** design for Chris to review. Not built.
+
+**Why:** the first real run (the Todo app) worked, but it was clunky in three places.
+
+1. **Posting.** Chris had to stand in the right folder, or type `<project>/features` by hand. From the wrong folder, `features` was posted to a channel no team takes, with only a warning.
+2. **Nobody owned the finish.** Workers did their parts, the lead wrote a summary, and that was it: seven `cork/<task>/<attempt>` branches, nothing joined up, nothing cleaned up.
+3. **Following along.** Whoever posted the work (Chris, or a Claude session) had no single thing to watch that says "here is what is happening, and here is when it is done or needs you".
+
+**The goal:** any AI tool (Claude Code, a script, curl) hands Cork a brief with one command or one HTTP call, the lead delivers **one branch** that holds the whole feature, and the poster can **follow** the feature until it is done or needs them.
+
+The analogy: a general contractor. You give them the brief and the address. Subcontractors each do a trade, but the contractor checks each job, puts it together, cleans the site, and hands you **one set of keys**. You can ring them any time for a status, and they ring you when they need a decision.
+
+### 25.1 The shape in three lines
+
+1. **Hand over:** `cork feature prd.md --project testproject` (or the same as one HTTP call). Works from any folder.
+2. **Own it:** every feature has its own branch, `cork/<feature>`. Children start from it, the lead merges each accepted child into it, checks it, and the feature is only done when that branch holds everything. Children's branches and copies are then tidied away.
+3. **Follow it:** `cork follow <feature>` prints the feature's story as it happens and exits when it ends: 0 done, 2 needs you, 1 failed. The same story is one HTTP stream.
+
+### 25.2 Hand over from anywhere
+
+**Which project** is declared, not inferred from where you happen to stand:
+
+- `--project <name-or-folder>` works on every command (a global flag, like git's `-C`). A name is looked up in the team records (`<home>/teams/<name>.json` remembers each project's folder); a path is the folder itself. `CORK_PROJECT` does the same, so an agent or a shell can set it once.
+- Without it, the folder you are in decides, as today (24.8).
+- Without either, plain `features` and `work` are **refused** (not posted with a warning, as now), with the projects Cork knows: "which project? known: testproject, shop. Add `--project <name>`". Since 24.12 no team takes plain `features`, so posting there was always a mistake.
+
+**One command for a feature:**
+
+```bash
+cork feature prd.md --project testproject           # a file
+cork feature "Add dark mode to settings" --project shop
+cork feature prd.md --project testproject --follow  # hand over, then follow (25.4)
+```
+
+`cork feature` is short for what the client skill does today by hand: post to `<project>/features` with `kind=feature`, and an idempotency key made from the project and the brief's text, so sending the same brief twice returns the same feature. `--key` overrides it. It prints the feature id, its branch (25.3), and the line to follow it. Nothing new on the board: it is a normal task.
+
+**Over HTTP** it is the existing `POST /v1/tasks`, with `channel = "<project>/features"` and the `kind=feature` label. `/llms.txt` and the client skill show the call. The board only knows project names, never folders, so HTTP callers always name the project.
+
+**If no team is running** for the project, the card waits, as today, and `cork feature` says so. See 25.6 for whether Cork may start one by itself.
+
+### 25.3 The lead owns the feature, end to end
+
+The lead's job changes from "plan, watch, summarise" to "plan, watch, **integrate**, summarise". Declared once, done by Cork where it can:
+
+1. **A feature has a branch.** When the lead first starts on feature `F`, its copy of the folder is on branch `cork/F` (no attempt number), made from the folder's current `HEAD`. A later attempt of the lead reuses it, so a crash loses nothing.
+2. **Children start from the feature branch**, not from `main`, plus the branches of the children they wait on (`after`). Cork does this when it makes the child's copy, so workers no longer `git merge` their dependencies by hand. A child with no `after` sees everything the lead has accepted so far.
+3. **Accepting a child means merging it.** When the lead accepts a child's result, it merges the child's branch into `cork/F` in its own copy. A conflict is the lead's to fix, or to send back (`cork reply`, `cork tasks reopen`) with what to change. An accepted child that is not merged is not accepted.
+4. **The feature is checked as a whole.** Before finishing, the lead runs the project's checks on `cork/F`: `check = "node --test tests/"` in `cork.toml`, or what the brief says. A failure becomes a follow-up child, as any other.
+5. **Done means one branch.** The lead only finishes when every child is settled and `cork/F` holds every accepted one and passes the checks. The result names that branch (and the pull request, if 25.5 says so).
+6. **Then Cork tidies up.** When `F` completes, the copies and branches of its children are removed (their work is in `cork/F` now). Failed and cancelled children's branches are kept until `cork projects prune`, so nothing unmerged is lost. The lead's copy is removed; `cork/F` stays.
+
+So, for the Todo app: one branch, `cork/<feature>`, with all seven tasks merged and the tests passing, instead of seven branches to work out.
+
+What does not change: the lead still never touches the person's own checkout or `main` (unless 25.5 says so), still delegates instead of doing the work, and still raises decisions to the person.
+
+### 25.4 Follow a feature
+
+`cork follow F` is the one thing to watch. It prints the feature's story, one line per thing that matters, from the start (so joining late still shows everything):
+
+```
+09:41  plan posted: 7 tasks (scaffold, store, styles, wire, filters, theme, qa)
+09:42  scaffold   started    haiku
+09:46  scaffold   done       merged into cork/F
+09:46  store      started    haiku     styles  started  haiku
+09:58  wire       failed     → escalated to sonnet
+10:05  NEEDS YOU  "Should completed todos be hidden or struck through?"
+```
+
+- It covers the feature and its children (tasks labelled `parent=F`): plan, starts, results, merges, escalations, questions, cost so far, and the end.
+- It **exits** when the feature needs nobody's patience any more: **0** done (prints the branch, and the PR if any), **2** needs you (prints the question and the `cork reply` / `cork tasks unblock` lines), **1** failed (prints the reason). `--timeout` exits 124 like `timeout`. After answering, run `cork follow F` again; it carries on from where it left.
+- `--json` prints one event per line, for tools.
+
+**Why this suits an AI tool:** Claude Code runs `cork follow F` in the background and is woken when it exits. The exit code tells it what to do next: report the branch, relay the question to the person, or report the failure. No polling, no guessing.
+
+**Over HTTP** it is the existing event stream, `GET /v1/events/stream`, with one new filter, `family=F`: the feature's thread plus its children's. `cork follow` is a reader of that stream, as `cork tail` is today.
+
+How the lines look follows whatever the output-formatting work settles on (separate thread); this section only fixes what is in the story and when it ends.
+
+### 25.5 Where the finished work goes
+
+Declared per project in `cork.toml`, one line:
+
+```toml
+deliver = "branch"         # default: cork/<feature> in your repo, you merge it
+# deliver = "pull-request" # also push cork/<feature> and open a PR (needs a remote and gh)
+```
+
+`branch` is safe everywhere, including plain folders. `pull-request` is for repos on GitHub: the lead pushes `cork/F` and opens one PR with its summary as the body, and the result names the PR. Cork never merges into `main` itself; that stays the person's call. A brief can ask for `pull-request` for one feature; it cannot ask for more than the project allows.
+
+### 25.6 Starting a team when work arrives (asking Chris)
+
+Today a card waits until someone runs `cork team up` in the folder. That keeps a person deciding "agents may spend money here". The question is whether a folder can say that once, up front:
+
+```toml
+team.start = "when-work-arrives"   # the board starts this folder's team when a card arrives,
+                                   # and stops it after 15 idle minutes
+```
+
+Only the board on the same machine could do it (it knows the folder from the team record), only for folders that say so, and only within the machine-wide worker cap (24.6). Without the line, nothing changes. Recommended: yes, opt-in per folder, because then "an AI tool posts a brief" really is the only step.
+
+### 25.7 Skills
+
+| | Change |
+| --- | --- |
+| `client` | Hand over with `cork feature <file> --project <name>`; follow with `cork follow F` in the background; exit 2 → show the person the question, post their answer, follow again; exit 0 → report the branch or PR. Drop the manual `--idempotency-key` and `--label kind=feature`. |
+| `lead` | New step between review and finish: merge each accepted child into `cork/F`, run the checks, finish only when `cork/F` holds everything. "Never merge" becomes "never merge into anything but `cork/F`". Deliver per 25.5. |
+| `worker` | Drop "merge your dependencies' branches": the copy already has them (25.3). |
+| `/llms.txt` | The `POST /v1/tasks` call for a feature, and `GET /v1/events/stream?family=F`. |
+
+### 25.8 Done when
+
+1. `cork feature brief.md --project p` from an unrelated folder posts to `p/features` with `kind=feature`; posting it again returns the same id.
+2. Plain `features` or `work` outside a project, without `--project`, is refused with the known projects.
+3. A child's copy starts from `cork/F` plus its dependencies' branches; a dependent no longer merges by hand.
+4. A dummy lead and dummy workers finish a three-task feature: `cork/F` holds all three, the children's copies and branches are gone, a failed child's branch is kept.
+5. `cork follow F` exits 0, 2 and 1 in those cases, picks up where it left after an answer, and `--json` gives one event per line. `GET /v1/events/stream?family=F` gives the same events.
+6. `deliver = "pull-request"` is tested against a local bare repo and a fake `gh`; no test talks to GitHub.
+7. If Chris says yes to 25.6: a card in a folder with `team.start = "when-work-arrives"` starts its dummy team, which stops after being idle; a folder without the line is left alone.
+
+All tests use dummy workers and a dummy lead. None runs a paid agent.
+
+### 25.9 Not in this section
+
+- How command output looks (spinners, colours, detaching): its own thread.
+- More detail in the `inspect` board: later.
