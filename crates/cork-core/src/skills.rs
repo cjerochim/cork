@@ -82,6 +82,28 @@ pub fn llms_txt(base: &str) -> String {
 mod tests {
     use super::*;
 
+    /// Every `--as <name>` a skill shows is a name the board accepts.
+    #[test]
+    fn example_profiles_are_valid_names() {
+        for skill in SKILLS {
+            for part in skill.text.split("--as ").skip(1) {
+                let part = part.trim_start_matches(['"', '\'']);
+                let name: String = part
+                    .chars()
+                    .take_while(|c| !matches!(c, '`' | '"' | '\'' | ',' | ')' | '\n'))
+                    .collect();
+                if name.starts_with(['<', '$']) {
+                    continue;
+                }
+                assert!(
+                    crate::actor::normalize_name("profile", &name).is_ok(),
+                    "skill {}: `--as {name}` is not a valid name",
+                    skill.name
+                );
+            }
+        }
+    }
+
     #[test]
     fn every_skill_has_front_matter_naming_its_folder() {
         for s in SKILLS {
