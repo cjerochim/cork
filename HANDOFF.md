@@ -2277,7 +2277,7 @@ Things are singular (`cork task list`, not `cork tasks list`). Three plain words
 | `token` | `board token` | |
 | `stats` | `board stats` | it reads the board's record |
 | `channels` | `channel list` (with each channel's lead and open counts) | |
-| `post` | `task create` with no work in it? No: see decision 3 | |
+| `post` | gone (decision 3) | the board holds tasks |
 | `read`, `reply` | `task read`, `task reply` | a task is a thread |
 | `progress` | `task progress` | |
 | `wait`, `tail` | `channel watch`, `task watch` | one way to follow (26.4) |
@@ -2397,7 +2397,8 @@ The board's API stays under `/v1`, in the same shape: `/v1/<thing>/<id>/<verb>`.
 | --- | --- |
 | `POST /v1/tasks`, `POST /v1/tasks/plan` | post a task or a plan, to a full channel |
 | `GET /v1/tasks`, `GET /v1/tasks/{id}` | list, show |
-| `POST /v1/tasks/{id}/{verb}` | claim, renew, complete, fail, block, unblock, reply, ... as today |
+| `POST /v1/tasks/{id}/{verb}` | claim, renew, complete, fail, block, unblock, ... as today |
+| `GET /v1/tasks/{id}/thread`, `POST /v1/tasks/{id}/reply` | read and add to a task's thread (today under `/v1/threads`) |
 | `GET /v1/channels`, `GET /v1/channels/{channel}` | channels, with lead and counts |
 | `POST /v1/channels/{channel}/claim`, `/renew`, `/release` | leading (new) |
 | `GET /v1/events/stream?channel=...` | the live story; what `watch` reads |
