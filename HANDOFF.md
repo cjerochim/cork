@@ -2317,7 +2317,7 @@ cork channel release testproject/work        # I'm done leading
 
 ### 26.5 Integration, and tidying
 
-- **Cork merges dependencies for every task.** When a task that depends on others starts, its copy of the folder already has their branches merged in. A clash it cannot merge is left in the copy for the worker to fix. Workers no longer merge by hand.
+- **Cork merges dependencies for every task.** When a task that depends on others starts, its copy of the folder already has their branches merged in (each one's newest `cork/<task>/<n>`, in declared order). A branch that clashes is left out, and named in `$CORK_UNMERGED` for the worker to merge and fix. Workers no longer merge by hand.
 - **The integrate task is a convention, not a feature.** The lead skill says to end every plan with a task that depends on all the others: "merge, run the tests, fix clashes". Its branch is the finished work.
 - **Cork tidies by itself.** When a task completes and its branch is already inside another completed task's branch, its copy and branch are removed. Copies of failed and cancelled tasks are kept until their channel is settled, then removed; their branches stay. So `projects prune` goes.
 
