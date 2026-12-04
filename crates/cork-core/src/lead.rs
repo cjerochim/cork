@@ -237,6 +237,26 @@ impl Leads {
         }
     }
 
+    /// `who` posted work to `channel` or answered there (25, 26.4): working
+    /// is leading. If `who` leads it, or a channel over it, that claim is
+    /// renewed. If nobody does, `who` now leads `channel`. If someone else
+    /// does, nothing changes: the work is posted, the lead stays theirs.
+    pub fn by_working(&self, channel: &str, who: &Actor, now: Millis) -> Result<Vec<LeadEvent>> {
+        let channel = normalize_channel(channel)?;
+        match self.of(&channel, now) {
+            Some(l) if &l.holder == who => Ok(vec![LeadEvent::LeadRenewed {
+                channel: l.channel.clone(),
+                holder: who.clone(),
+                expires_at: now + DEFAULT_LEAD_MS.max(l.expires_at - now),
+            }]),
+            Some(_) => Ok(vec![]),
+            // A claim under this channel by someone else blocks it, as `claim` would.
+            None => Ok(self
+                .claim(&channel, who, None, false, now)
+                .unwrap_or_default()),
+        }
+    }
+
     /// `who` lets go of `channel`. Nothing to do if they do not lead it.
     pub fn release(&self, channel: &str, who: &Actor, now: Millis) -> Result<Option<LeadEvent>> {
         let channel = normalize_channel(channel)?;
@@ -288,6 +308,42 @@ mod tests {
             assert!(err.message.contains("claude via chris"), "{}", err.message);
         }
         assert!(l.claim("shop/docs", &a("codex"), None, false, 20).is_ok());
+    }
+
+    #[test]
+    fn working_is_leading() {
+        let mut l = Leads::default();
+        // Posting to a channel nobody leads makes you its lead.
+        let e = l.by_working("p/work", &a("claude"), 0).unwrap();
+        assert_eq!(e[0].event_type(), "LeadClaimed");
+        run(&mut l, &e, 0);
+        // Working again, there or under it, renews that claim.
+        let e = l.by_working("p/work/api", &a("claude"), 60_000).unwrap();
+        assert_eq!(e[0].event_type(), "LeadRenewed");
+        assert_eq!(e[0].channel(), "p/work");
+        run(&mut l, &e, 60_000);
+        assert_eq!(
+            l.of("p/work", 60_001).unwrap().expires_at,
+            60_000 + DEFAULT_LEAD_MS
+        );
+        // Someone else's work leaves the lead where it is.
+        assert!(
+            l.by_working("p/work", &a("codex"), 70_000)
+                .unwrap()
+                .is_empty()
+        );
+        // A longer claim is never shortened.
+        let e = l
+            .claim("q/work", &a("claude"), Some(3_600_000), false, 0)
+            .unwrap();
+        run(&mut l, &e, 0);
+        let e = l.by_working("q/work", &a("claude"), 1).unwrap();
+        run(&mut l, &e, 1);
+        assert_eq!(l.of("q/work", 2).unwrap().expires_at, 3_600_000);
+        // A claim under the channel by someone else: nothing, as `claim` refuses.
+        let e = l.claim("r/work/api", &a("codex"), None, false, 0).unwrap();
+        run(&mut l, &e, 0);
+        assert!(l.by_working("r/work", &a("claude"), 1).unwrap().is_empty());
     }
 
     #[test]

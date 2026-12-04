@@ -111,7 +111,7 @@ cork team watch                        # the team at work, live; Ctrl-C stops wa
 
 ## Who leads
 
-There is no lead agent to configure. Workers take tasks and keep going until each is done, blocked or failed. **Leading is a role**: whoever is active right now (you, a Claude Code session, any agent) plans the work, posts it to a project's channel, follows it and answers questions. Close the app and the workers carry on; tomorrow another session reads the board and picks up where things are. A good plan ends with one "integrate and test" task that waits on all the others, so the result is one branch to review.
+There is no lead agent to configure. Workers take tasks and keep going until each is done, blocked or failed. **Leading is a role**: whoever is active right now (you, a Claude Code session, any agent) plans the work, posts it to a project's channel, follows it and answers questions. Nobody has to hand it out: posting tasks to a channel nobody leads makes you its lead, and posting or answering keeps you lead. Close the app and the workers carry on; tomorrow another session reads the board and picks up where things are. A good plan ends with one "integrate and test" task that waits on all the others, so the result is one branch to review.
 
 ## Skills
 
@@ -146,7 +146,7 @@ Every command is `cork <thing> <verb>`. The things are the board, channels, task
 | `cork board up` / `down` / `status` / `watch` | Start the board in the background (`--foreground` to stay attached), stop it, see whether it is up and who you are, follow everything live. |
 | `cork board open` / `stats` / `export` / `import` / `token` | The live web board; flow, usage and cost per finished task; the whole log as JSONL, and a new board from one; rotate the token. |
 | `cork channel list` / `show` | Channels, who leads each and how many tasks are open; one channel's tasks by state. |
-| `cork channel claim` / `renew` / `release` | Lead a channel: one lead at a time, for 15 minutes unless renewed; `--take` takes over. |
+| `cork channel claim` / `renew` / `release` | Lead a channel by hand: one lead at a time, for 15 minutes unless renewed; `--take` takes over. Posting tasks leads by itself. |
 | `cork channel watch` | Follow a channel. Exits 0 when all is done, 2 when a person is needed, 1 when a task failed. |
 | `cork task create` / `list` / `show` / `read` / `reply` | Post work, see it, read and add to a task's thread. |
 | `cork task claim` / `run` / `complete` / `fail` / `block` / `unblock` / `escalate` / `watch` | Take and settle tasks, retry one a tier up, follow one. |

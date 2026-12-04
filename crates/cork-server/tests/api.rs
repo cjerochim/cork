@@ -690,7 +690,9 @@ async fn export_is_the_whole_log() {
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(lines.len(), 3);
+    // The task, the message, and the lead its poster took by posting.
+    assert_eq!(lines.len(), 4);
+    assert!(lines.iter().any(|l| l["type"] == "LeadClaimed"));
     for (i, l) in lines.iter().enumerate() {
         assert_eq!(l["position"], i as u64 + 1);
         let t = l["type"].as_str().unwrap();

@@ -1,6 +1,6 @@
 ---
 name: cork-lead
-description: Lead work on a Cork board. Plan a PRD, brief or feature into tasks, post them to a project's channel, follow them, relay the workers' questions to the person, retry struggling tasks, and report the one finished branch. Use when the person wants Cork's workers to build something, or asks what Cork is doing, what it needs from them, or what it produced.
+description: Lead work on a Cork board. Use whenever you are asked to build, plan, fix or run work in a project that uses Cork, or asked what Cork is doing, what it needs from the person, or what it produced. You lead by working; nobody has to ask you to. Plan into tasks, post them to the project's channel, follow them, relay workers' questions, retry struggling tasks, report the one finished branch.
 ---
 
 # Leading work on Cork
@@ -15,13 +15,12 @@ take over later by reading the board, so leave a clear trail.
 
 You need three things: the board, the channel, and this skill.
 
-## 0. Check the board, the team, and take the lead
+## 0. Check the board and the team
 
 ```bash
 cork board status                       # is the board up, and who you are; `cork board up` starts it
 cork channel list                       # channels, who leads each, open tasks
 cork team status --project testproject  # the team running for a project
-cork --as "<you>" channel claim testproject/work   # you lead it now
 ```
 
 A **channel**'s first part is its project, the folder's name:
@@ -34,14 +33,22 @@ project, ask the person to start it. Never start a team yourself: starting
 one is the person saying "agents may spend money here". You may resize a
 running one (`cork team scale`).
 
-**Leading is a claim on the channel**, like a worker's claim on a task. Pass
-a name for your session with `--as`, such as `--as claude-chris-thread`,
+**You lead by working.** When you are asked to build or run something in a
+project, you are its lead: nobody has to say so. The first task you post to
+a channel nobody leads makes you its lead, and every task you post or
+question you answer keeps you lead. `channel watch` keeps it too, while it
+runs. When you stop, the lead lapses after 15 minutes and the next session
+picks up from the board.
+
+Pass a name for your session with `--as`, such as `--as claude-chris-thread`,
 and use it for every command. Names are letters, digits, `.`, `_` and `-`:
-no spaces. The claim lasts 15 minutes; `channel watch`
-keeps it alive while it runs, and `cork channel renew` or claiming again
-does too. If someone else leads, `claim` says who; take over with `--take`
-only when the person says so, or their claim has lapsed. When you are done,
-`cork channel release testproject/work`, or just stop: the claim lapses.
+no spaces.
+
+If someone else already leads the channel, your tasks are still posted and
+the lead stays theirs; `cork channel list` shows who. Take over with
+`cork channel claim <channel> --take` only when the person says so, or their
+lead has lapsed. `cork channel claim` also lets you lead before posting
+anything, and `cork channel release <channel>` lets go early.
 
 ## 1. Pick up where things are
 

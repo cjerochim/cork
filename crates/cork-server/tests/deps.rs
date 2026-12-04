@@ -641,9 +641,18 @@ async fn plans_are_one_commit() {
     assert_eq!(tasks[0]["task"]["state"], "waiting");
     assert_eq!(tasks[0]["task"]["depends_on"], json!([schema, old]));
     assert_eq!(tasks[2]["task"]["channel"], "work/qa");
-    // One commit, created in dependency order.
+    // One commit, created in dependency order. Then the poster leads the
+    // plan's channels, in a commit of their own.
     let events = all_events(&lead).await;
-    assert_eq!(events.len(), head + 6);
+    let (work, leads): (Vec<&Value>, Vec<&Value>) = events[head..]
+        .iter()
+        .partition(|e| !e["type"].as_str().unwrap().starts_with("Lead"));
+    assert_eq!(work.len(), 6);
+    assert!(
+        leads
+            .iter()
+            .all(|e| e["type"] == "LeadClaimed" || e["type"] == "LeadRenewed")
+    );
     assert!(
         position_of(&events, "TaskCreated", &schema)
             < position_of(&events, "TaskCreated", &s(&tasks[0]["task"]["id"]))
@@ -654,7 +663,7 @@ async fn plans_are_one_commit() {
         .await
         .ok();
     assert_eq!(again["tasks"], r["tasks"]);
-    assert_eq!(all_events(&lead).await.len(), head + 6);
+    assert_eq!(all_events(&lead).await.len(), events.len());
 
     // Bad plans write nothing.
     let n = all_events(&lead).await.len();
