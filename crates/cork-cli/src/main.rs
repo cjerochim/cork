@@ -61,9 +61,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Write a starter teams.toml and models.toml in <home> (~/.config/cork),
-    /// defined once for every folder (24.3). With --here, a cork.toml for
-    /// this folder instead (24.4).
+    /// Write a starter cork.toml in <home> (~/.config/cork): models and
+    /// teams, defined once for every folder (26.6). With --here, a cork.toml
+    /// for this folder instead (24.4).
     Init {
         /// Write a cork.toml in this folder: its own team, kept with it.
         #[arg(long)]
@@ -242,10 +242,10 @@ struct StatsArgs {
 /// Where the model catalog and fleet config come from.
 #[derive(Args, Clone)]
 struct FleetFiles {
-    /// The model catalog (models.toml, or .json).
+    /// A model catalog file (TOML or JSON); default: the cork.toml models.
     #[arg(long, value_name = "FILE")]
     models: Option<PathBuf>,
-    /// The fleet config (workers.toml, or .json).
+    /// A fleet file of the 16.2 shape (TOML or JSON), for scripts and tests.
     #[arg(long, value_name = "FILE")]
     config: Option<PathBuf>,
 }
@@ -1501,7 +1501,7 @@ async fn tasks(
             after,
             replaces,
         } => {
-            let (channel, filled) = projects::resolve_channel(&home, &client, &channel).await?;
+            let (channel, filled) = projects::full_channel(&home, &client, &channel).await?;
             if filled && !json {
                 eprintln!("cork: posting to {channel}");
             } else if !json && matches!(channel.split('/').next(), Some("work")) {
@@ -1843,7 +1843,7 @@ async fn channel_cmd(
     };
     let (op, channel, body) = match cmd {
         ChannelCmd::Watch { channel, w } => {
-            let channel = projects::fill_short(home, &channel)?;
+            let channel = projects::full_channel(home, client, &channel).await?.0;
             return watch::watch(client, w.watch(watch::Target::Channel(channel), json)).await;
         }
         ChannelCmd::List => {
@@ -1877,7 +1877,7 @@ async fn channel_cmd(
             return Ok(0);
         }
         ChannelCmd::Show { channel } => {
-            let channel = projects::fill_short(home, &channel)?;
+            let channel = projects::full_channel(home, client, &channel).await?.0;
             let tasks = watch::tasks(client, &format!("{channel}/"), None).await?;
             let c: ChannelsOut =
                 serde_json::from_value(client.get("/channels").await?).map_err(internal)?;
@@ -1935,7 +1935,7 @@ async fn channel_cmd(
         ),
         ChannelCmd::Release { channel } => ("release", channel, LeadReq::default()),
     };
-    let channel = projects::fill_short(home, &channel)?;
+    let channel = projects::full_channel(home, client, &channel).await?.0;
     let v = client
         .post(
             &format!("/channels/{}/{op}", cork_client::segment(&channel)),
@@ -2026,7 +2026,7 @@ async fn create_plan(
     let mut plan: PlanReq = serde_json::from_str(&text)
         .map_err(|e| usage(format!("{} is not a plan: {e}", file.display())))?;
     let ch = plan.channel.get_or_insert_with(|| channel.to_string());
-    *ch = projects::resolve_channel(home, client, ch).await?.0;
+    *ch = projects::full_channel(home, client, ch).await?.0;
     if plan.tasks.iter().any(|t| !t.needs.is_empty()) {
         let l = workers::load(home, models, None)?;
         for t in &mut plan.tasks {

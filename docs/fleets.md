@@ -8,7 +8,7 @@ Everything here is client side. The board stores and filters plain labels, as in
 
 ## The model catalog
 
-`models.toml` lists the keyword vocabulary and what each model can do. A file ending in `.json` with the same shape is read too.
+Models live in `cork.toml` (HANDOFF 26.6), beside the teams: `~/.config/cork/cork.toml` for the machine, and a project's own `cork.toml` to override one by name. They list the keyword vocabulary and what each model can do. A catalog file given with `--models` may also be JSON of the same shape.
 
 ```toml
 [keywords]
@@ -30,9 +30,9 @@ Cork looks for models in this order:
 
 1. `--models FILE`, or `CORK_MODELS`.
 2. The catalog named by a fleet file given with `--config FILE` or `CORK_WORKERS`.
-3. The files a folder can see (HANDOFF 24.4): the project's `cork.toml`, the files it includes, `~/.config/cork/teams.toml` and the files that includes, then `~/.config/cork/models.toml`. Any of them may hold `[model.*]`, `[keywords]` and `[aliases]`. A model comes from the first file that has it; keywords and aliases are merged, and one defined twice with different text is refused.
+3. The files a folder can see (HANDOFF 24.4): the project's `cork.toml`, the files it includes, `~/.config/cork/cork.toml` and the files that includes. Any of them may hold `[model.*]`, `[keywords]` and `[aliases]`. A model comes from the first file that has it; keywords and aliases are merged, and one defined twice with different text is refused.
 
-`cork init` writes `teams.toml` and `models.toml` in `~/.config/cork`. Its default team, `dummy`, runs free pretend workers as soon as it is written; `mixed` is Sonnet and Haiku workers.
+`cork init` writes `~/.config/cork/cork.toml`. Its default team, `dummy`, runs free pretend workers as soon as it is written; `mixed` is Sonnet and Haiku workers.
 
 Rules the catalog enforces:
 
@@ -96,7 +96,7 @@ cork channel watch shop/work --timeout 30m
 
 ## Teams
 
-`~/.config/cork/teams.toml` holds your teams. A team is `[team.<name>]`, and its pools are `[team.<name>.pool.<pool>]`:
+`~/.config/cork/cork.toml` holds your teams. A team is `[team.<name>]`, and its pools are `[team.<name>.pool.<pool>]`:
 
 ```toml
 default = "mixed"          # the team a folder gets when it names none
@@ -134,7 +134,7 @@ idle_after = "5m"
 
 ### Where teams come from
 
-One rule finds a team by name, and models too: **the project's `cork.toml` first, then the files it includes, then `~/.config/cork/teams.toml` and the files that includes. The first match wins.**
+One rule finds a team by name, and models too: **the project's `cork.toml` first, then the files it includes, then `~/.config/cork/cork.toml` and the files that includes. The first match wins.**
 
 ```toml
 # ~/code/shop/cork.toml: optional, and worth committing with the project
@@ -147,7 +147,7 @@ model = "sonnet"
 count = 4
 ```
 
-`cork init --here` writes a starter `cork.toml`. The machine cap is only read from the home `teams.toml`; a project cannot raise it.
+`cork init --here` writes a starter `cork.toml`. The machine cap is only read from the home `cork.toml`; a project cannot raise it.
 
 ### Running a team
 
@@ -175,11 +175,13 @@ cork team list                    # the teams you can use, the file each comes f
 
 ### One cap for the whole machine
 
-`max_workers` at the top of `~/.config/cork/teams.toml` caps the workers running tasks across **every** team. A worker holds a slot (a locked file in `~/.config/cork/slots/`) while it runs a task; the lock goes when the process ends, even on `kill -9`. When the machine is full, a team waits for a slot rather than failing. A freed slot goes to a team below its pools' `min` first, then to the one that waited longest. Idle workers hold no slot.
+`max_workers` at the top of `~/.config/cork/cork.toml` caps the workers running tasks across **every** team. A worker holds a slot (a locked file in `~/.config/cork/slots/`) while it runs a task; the lock goes when the process ends, even on `kill -9`. When the machine is full, a team waits for a slot rather than failing. A freed slot goes to a team below its pools' `min` first, then to the one that waited longest. Idle workers hold no slot.
 
 ### Fleet files
 
-A fleet file of the 16.2 shape (`[fleet]` and `[pool.*]`) still runs as-is with `cork team up --config FILE`, for scripts and tests. Cork no longer finds `workers.toml` by itself: the first run of a newer `cork` turns `~/.config/cork/workers.toml` into a `default` team in `teams.toml`, and prints the `cork team up` line for each folder that `projects.toml` listed.
+A fleet file of the 16.2 shape (`[fleet]` and `[pool.*]`) still runs as-is with `cork team up --config FILE`, for scripts and tests. Cork never finds a fleet file by itself.
+
+Coming from 0.4: the first run that finds `~/.config/cork/teams.toml` or `models.toml` and no `cork.toml` joins them into `cork.toml`, says so, and leaves the old files in place, unused. A 0.3 home (`workers.toml`, `projects.toml`) is no longer moved; upgrade through 0.4, or run `cork init` and copy your pools across.
 
 ### How dispatch works
 

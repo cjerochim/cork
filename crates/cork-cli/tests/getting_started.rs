@@ -61,31 +61,32 @@ fn init_then_team_up_runs_the_dummy_team_with_no_flags() {
     std::fs::create_dir(&dir).unwrap();
     let dir = dir.as_path();
 
-    // `cork init` writes the teams into the home, from any folder (24.3).
+    // `cork init` writes one cork.toml into the home, from any folder (26.6).
     let o = run_in(&e, elsewhere.path(), &["init"]);
     assert_eq!(o.status.code(), Some(0), "{o:?}");
+    assert!(e.home().join("cork.toml").is_file());
+    assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
     for f in ["teams.toml", "models.toml"] {
-        assert!(e.home().join(f).is_file(), "{f} missing");
-        assert!(!elsewhere.path().join(f).exists());
+        assert!(!e.home().join(f).exists(), "{f} written");
     }
     // No skill copies: pools name their skill and get it as $CORK_SKILL (22).
     assert!(!e.home().join("cork-skill.md").exists());
-    let models = std::fs::read_to_string(e.home().join("models.toml")).unwrap();
+    let models = std::fs::read_to_string(e.home().join("cork.toml")).unwrap();
     assert!(models.contains(r#"$(cat "$CORK_SKILL")"#));
 
     // It refuses to overwrite, names what is in the way, and writes nothing.
-    std::fs::write(e.home().join("teams.toml"), "mine").unwrap();
+    std::fs::write(e.home().join("cork.toml"), "mine").unwrap();
     let o = run_in(&e, elsewhere.path(), &["init"]);
     assert_eq!(o.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&o.stderr).contains("--force"));
     assert_eq!(
-        std::fs::read_to_string(e.home().join("teams.toml")).unwrap(),
+        std::fs::read_to_string(e.home().join("cork.toml")).unwrap(),
         "mine"
     );
     let o = run_in(&e, elsewhere.path(), &["init", "--force"]);
     assert_eq!(o.status.code(), Some(0), "{o:?}");
     assert_ne!(
-        std::fs::read_to_string(e.home().join("teams.toml")).unwrap(),
+        std::fs::read_to_string(e.home().join("cork.toml")).unwrap(),
         "mine"
     );
 
@@ -128,12 +129,12 @@ fn init_here_writes_into_this_folder() {
     let o = run_in(&e, here.path(), &["init", "--here"]);
     assert_eq!(o.status.code(), Some(0), "{o:?}");
     assert!(here.path().join("cork.toml").is_file());
-    assert!(!e.home().join("teams.toml").exists());
+    assert!(!e.home().join("cork.toml").exists());
     // The old flag still works, and means the home.
     let elsewhere = tempfile::tempdir().unwrap();
     let o = run_in(&e, elsewhere.path(), &["init", "--global"]);
     assert_eq!(o.status.code(), Some(0), "{o:?}");
-    assert!(e.home().join("teams.toml").is_file());
+    assert!(e.home().join("cork.toml").is_file());
     // Found from any folder, through the home.
     let o = run_in(&e, elsewhere.path(), &["team", "keywords"]);
     assert_eq!(o.status.code(), Some(0), "{o:?}");
@@ -164,7 +165,7 @@ fn serve_detach_status_and_stop() {
     let link = e.ok(&["board", "open", "--no-open"]);
     assert!(link.starts_with("http://localhost:"), "{link}");
     // The daemon answers to localhost as well as 127.0.0.1.
-    e.ok(&["task", "create", "work", "still here"]);
+    e.ok(&["task", "create", "jobs", "still here"]);
 
     let out = e.ok(&["board", "down"]);
     assert!(out.contains("board stopped"), "{out}");

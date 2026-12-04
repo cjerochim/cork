@@ -30,10 +30,10 @@ fn create(e: &Env, channel: &str, text: &str) -> String {
 #[test]
 fn tasks_run_hands_over_the_worker_skill_or_one_by_name() {
     let e = Env::new();
-    let work = create(&e, "work", "a job");
+    let work = create(&e, "jobs", "a job");
     // `features` is an ordinary channel now (25): its tasks get the worker skill.
     let feature = create(&e, "features", "a feature");
-    let other = create(&e, "work", "another job");
+    let other = create(&e, "jobs", "another job");
 
     e.ok(&["task", "run", &work, "--", "sh", "-c", SHOW]);
     assert_eq!(result(&e, &work), "name: cork\nworker");
@@ -55,7 +55,7 @@ fn the_file_is_the_text_cork_skill_prints() {
     let e = Env::new();
     let want = e.home().join("worker.md");
     std::fs::write(&want, e.run(&["skill", "show", "worker"]).stdout).unwrap();
-    let id = create(&e, "work", "a job");
+    let id = create(&e, "jobs", "a job");
     let o = e
         .cmd()
         .env("WANT", &want)
@@ -77,16 +77,16 @@ fn the_file_is_the_text_cork_skill_prints() {
 fn a_lead_pool_is_warned_about_and_a_lead_skill_on_a_pool_refused() {
     let e = Env::new();
     let models = format!("[model.dummy]\ncommand = [\"sh\", \"-c\", '''{SHOW}''']\ntier = 1\n");
-    std::fs::write(e.home().join("models.toml"), models).unwrap();
+    std::fs::write(e.home().join("catalog.toml"), models).unwrap();
     let config = e.home().join("fleet.toml");
     let fleet_file = r#"
 [fleet]
 name = "skills"
-models = "models.toml"
+models = "catalog.toml"
 
 [pool.work]
 model = "dummy"
-select = "work/"
+select = "jobs/"
 
 [pool.lead]
 model = "dummy"
@@ -123,7 +123,7 @@ select = "features/"
         std::thread::sleep(Duration::from_millis(100));
     }
     // Every pool's agents get the worker skill.
-    let work = create(&e, "work/api", "a job");
+    let work = create(&e, "jobs", "a job");
     let feature = create(&e, "features", "a feature");
     for id in [&work, &feature] {
         e.wait_state(id, "completed", Duration::from_secs(30));
@@ -137,14 +137,14 @@ select = "features/"
 fn an_old_skill_path_gets_a_warning() {
     let e = Env::new();
     std::fs::write(
-        e.home().join("models.toml"),
+        e.home().join("catalog.toml"),
         "[model.dummy]\ncommand = [\"sh\", \"-c\", 'cat cork-skill.md >/dev/null; true']\ntier = 1\n",
     )
     .unwrap();
     let config = e.home().join("old.toml");
     std::fs::write(
         &config,
-        "[fleet]\nname = \"old\"\nmodels = \"models.toml\"\n[pool.a]\nmodel = \"dummy\"\nselect = \"work/\"\n",
+        "[fleet]\nname = \"old\"\nmodels = \"catalog.toml\"\n[pool.a]\nmodel = \"dummy\"\nselect = \"jobs/\"\n",
     )
     .unwrap();
     let log = e.home().join("old.log");

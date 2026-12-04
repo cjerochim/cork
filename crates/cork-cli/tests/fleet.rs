@@ -54,18 +54,24 @@ struct Fleet {
 
 impl Fleet {
     fn up(e: &Env, name: &str, pools: &str) -> Self {
-        std::fs::write(e.home().join("models.toml"), MODELS).unwrap();
+        std::fs::write(e.home().join("cork.toml"), MODELS).unwrap();
         let config = e.home().join(format!("{name}.toml"));
         std::fs::write(
             &config,
             format!(
-                "[fleet]\nname = \"{name}\"\nmodels = \"models.toml\"\nmax_workers = 20\n{pools}"
+                "[fleet]\nname = \"{name}\"\nmodels = \"cork.toml\"\nmax_workers = 20\n{pools}"
             ),
         )
         .unwrap();
         let log = std::fs::File::create(e.home().join(format!("{name}.log"))).unwrap();
+        // Run where a team runs: in the folder of the project its channels
+        // are for (`jobs/...`, 26.3).
+        let project = e.home().join("jobs");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("cork.toml"), "name = \"jobs\"\n").unwrap();
         let child = e
             .cmd()
+            .current_dir(&project)
             .args(["team", "up", "--foreground", "--config"])
             .arg(&config)
             .stdout(log.try_clone().unwrap())
@@ -196,10 +202,10 @@ fn a_killed_worker_is_replaced_and_its_task_completes_later() {
     let f = Fleet::up(
         &e,
         "r",
-        "[pool.p]\nmodel = \"haiku\"\nselect = \"work/\"\ncount = 3\nlease = \"2s\"\nenv = { FIRST_NAP = \"30\" }\n",
+        "[pool.p]\nmodel = \"haiku\"\nselect = \"jobs/\"\ncount = 3\nlease = \"2s\"\nenv = { FIRST_NAP = \"30\" }\n",
     );
     let ids: Vec<String> = (0..3)
-        .map(|i| create(&e, "work", &format!("t{i}"), &[]))
+        .map(|i| create(&e, "jobs", &format!("t{i}"), &[]))
         .collect();
     until("3 busy workers", Duration::from_secs(10), || {
         busy(&f.pool(&e, "p")) == 3
@@ -211,7 +217,7 @@ fn a_killed_worker_is_replaced_and_its_task_completes_later() {
         libc::kill(victim["pid"].as_i64().unwrap() as i32, libc::SIGKILL);
     }
     let killed = Instant::now();
-    // The replacement is ready for work within 2 s of the kill.
+    // The replacement is ready for jobs within 2 s of the kill.
     until("a free replacement", Duration::from_secs(5), || {
         let p = f.pool(&e, "p");
         p["restarts"] == 1
@@ -241,10 +247,10 @@ fn scale_down_loses_nothing() {
     let f = Fleet::up(
         &e,
         "s",
-        "[pool.fast]\nmodel = \"haiku\"\nselect = \"work/\"\ncount = 5\nenv = { NAP = \"2\" }\n",
+        "[pool.fast]\nmodel = \"haiku\"\nselect = \"jobs/\"\ncount = 5\nenv = { NAP = \"2\" }\n",
     );
     let ids: Vec<String> = (0..5)
-        .map(|i| create(&e, "work", &format!("t{i}"), &[]))
+        .map(|i| create(&e, "jobs", &format!("t{i}"), &[]))
         .collect();
     until("5 busy workers", Duration::from_secs(10), || {
         busy(&f.pool(&e, "fast")) == 5
@@ -275,10 +281,10 @@ fn scale_up_puts_new_workers_to_work() {
     let f = Fleet::up(
         &e,
         "u",
-        "[pool.strong]\nmodel = \"opus\"\nselect = \"work/\"\ncount = 1\nmax = 6\nenv = { NAP = \"4\" }\n",
+        "[pool.strong]\nmodel = \"opus\"\nselect = \"jobs/\"\ncount = 1\nmax = 6\nenv = { NAP = \"4\" }\n",
     );
     for i in 0..6 {
-        create(&e, "work", &format!("t{i}"), &[]);
+        create(&e, "jobs", &format!("t{i}"), &[]);
     }
     until("1 busy worker", Duration::from_secs(10), || {
         busy(&f.pool(&e, "strong")) == 1
@@ -307,9 +313,9 @@ fn routing_by_keyword_never_breaks_coverage_and_keeps_fifo() {
     let f = Fleet::up(
         &e,
         "k",
-        "[pool.fast]\nmodel = \"haiku\"\nselect = \"work/\"\ncount = 2\n\
-         [pool.mid]\nmodel = \"sonnet\"\nselect = \"work/\"\ncount = 1\n\
-         [pool.strong]\nmodel = \"opus\"\nselect = \"work/\"\ncount = 1\n",
+        "[pool.fast]\nmodel = \"haiku\"\nselect = \"jobs/\"\ncount = 2\n\
+         [pool.mid]\nmodel = \"sonnet\"\nselect = \"jobs/\"\ncount = 1\n\
+         [pool.strong]\nmodel = \"opus\"\nselect = \"jobs/\"\ncount = 1\n",
     );
     let covers: BTreeMap<&str, Vec<&str>> = [
         ("fast", vec!["typescript", "docs", "tier-1"]),
@@ -355,10 +361,10 @@ fn routing_by_keyword_never_breaks_coverage_and_keeps_fifo() {
         if !needs.is_empty() {
             extra = vec!["--needs", &joined];
         }
-        tasks.push((create(&e, "work/app", &format!("t{i}"), &extra), needs));
+        tasks.push((create(&e, "jobs/app", &format!("t{i}"), &extra), needs));
     }
     // One with a raw label outside the vocabulary: listed as unmatched.
-    let raw = create(&e, "work/app", "raw", &["--label", "needs.typscript=yes"]);
+    let raw = create(&e, "jobs/app", "raw", &["--label", "needs.typscript=yes"]);
     until("unmatched listed", Duration::from_secs(10), || {
         f.status(&e)["unmatched"]
             .as_array()
@@ -417,11 +423,11 @@ fn two_fleets_share_a_board_without_double_work() {
     // 16.8 item 5.
     let e = Env::new();
     let pools =
-        "[pool.p]\nmodel = \"haiku\"\nselect = \"work/\"\ncount = 4\nenv = { NAP = \"0\" }\n";
+        "[pool.p]\nmodel = \"haiku\"\nselect = \"jobs/\"\ncount = 4\nenv = { NAP = \"0\" }\n";
     let _a = Fleet::up(&e, "a", pools);
     let _b = Fleet::up(&e, "b", pools);
     let ids: Vec<String> = (0..40)
-        .map(|i| create(&e, "work", &format!("t{i}"), &[]))
+        .map(|i| create(&e, "jobs", &format!("t{i}"), &[]))
         .collect();
     for id in &ids {
         e.wait_state(id, "completed", Duration::from_secs(60));
@@ -480,10 +486,10 @@ fn supervisor_death_takes_its_children_and_frees_their_tasks() {
     let mut f = Fleet::up(
         &e,
         "d",
-        "[pool.p]\nmodel = \"haiku\"\nselect = \"work/\"\ncount = 2\nlease = \"5s\"\nenv = { NAP = \"60\" }\n",
+        "[pool.p]\nmodel = \"haiku\"\nselect = \"jobs/\"\ncount = 2\nlease = \"5s\"\nenv = { NAP = \"60\" }\n",
     );
     let ids: Vec<String> = (0..2)
-        .map(|i| create(&e, "work", &format!("t{i}"), &[]))
+        .map(|i| create(&e, "jobs", &format!("t{i}"), &[]))
         .collect();
     until("2 busy workers", Duration::from_secs(10), || {
         busy(&f.pool(&e, "p")) == 2
@@ -514,9 +520,9 @@ fn reload_moves_a_pool_to_a_new_model() {
     let f = Fleet::up(
         &e,
         "l",
-        "[pool.p]\nmodel = \"haiku\"\nselect = \"work/\"\ncount = 1\nenv = { NAP = \"2\" }\n",
+        "[pool.p]\nmodel = \"haiku\"\nselect = \"jobs/\"\ncount = 1\nenv = { NAP = \"2\" }\n",
     );
-    let first = create(&e, "work", "first", &[]);
+    let first = create(&e, "jobs", "first", &[]);
     until("busy", Duration::from_secs(10), || {
         busy(&f.pool(&e, "p")) == 1
     });
@@ -526,7 +532,7 @@ fn reload_moves_a_pool_to_a_new_model() {
     std::fs::write(&f.config, cfg).unwrap();
     let msg = f.ctl(&e, &["reload"]);
     assert!(msg.contains("p: new workers (sonnet)"), "{msg}");
-    let second = create(&e, "work", "second", &[]);
+    let second = create(&e, "jobs", "second", &[]);
     e.wait_state(&first, "completed", Duration::from_secs(10));
     e.wait_state(&second, "completed", Duration::from_secs(10));
     let r1 = e.json(&["task", "show", &first])["task"]["result"].clone();
@@ -538,7 +544,7 @@ fn reload_moves_a_pool_to_a_new_model() {
     );
     assert_eq!(r2.as_str().unwrap().trim(), "sonnet did it");
     // A broken config is refused and the running one kept.
-    std::fs::write(&f.config, "[fleet]\nname = \"l\"\nmodels = \"models.toml\"\n[pool.p]\nmodel = \"gpt\"\nselect = \"w\"\n").unwrap();
+    std::fs::write(&f.config, "[fleet]\nname = \"l\"\nmodels = \"cork.toml\"\n[pool.p]\nmodel = \"gpt\"\nselect = \"w\"\n").unwrap();
     let o = e.run(&["team", "reload", "--fleet", "l"]);
     assert_eq!(o.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&o.stderr).contains("kept the running config"));
@@ -550,9 +556,9 @@ fn down_drains_and_down_now_releases() {
     let mut f = Fleet::up(
         &e,
         "n",
-        "[pool.p]\nmodel = \"haiku\"\nselect = \"work/\"\ncount = 1\nenv = { NAP = \"1\" }\n",
+        "[pool.p]\nmodel = \"haiku\"\nselect = \"jobs/\"\ncount = 1\nenv = { NAP = \"1\" }\n",
     );
-    let a = create(&e, "work", "a", &[]);
+    let a = create(&e, "jobs", "a", &[]);
     until("busy", Duration::from_secs(10), || {
         busy(&f.pool(&e, "p")) == 1
     });
@@ -563,9 +569,9 @@ fn down_drains_and_down_now_releases() {
     let mut g = Fleet::up(
         &e,
         "m",
-        "[pool.p]\nmodel = \"haiku\"\nselect = \"work/\"\ncount = 1\nenv = { NAP = \"60\" }\n",
+        "[pool.p]\nmodel = \"haiku\"\nselect = \"jobs/\"\ncount = 1\nenv = { NAP = \"60\" }\n",
     );
-    let b = create(&e, "work", "b", &[]);
+    let b = create(&e, "jobs", "b", &[]);
     e.wait_state(&b, "claimed", Duration::from_secs(10));
     g.ctl(&e, &["down", "--now"]);
     assert_eq!(g.wait_exit(Duration::from_secs(15)), 0);
@@ -592,11 +598,11 @@ fn autoscale_grows_with_the_queue_and_shrinks_when_idle() {
     let f = Fleet::up(
         &e,
         "a",
-        "[pool.p]\nmodel = \"haiku\"\nselect = \"work/\"\ncount = 1\nmin = 1\nmax = 4\nenv = { NAP = \"1\" }\n\
+        "[pool.p]\nmodel = \"haiku\"\nselect = \"jobs/\"\ncount = 1\nmin = 1\nmax = 4\nenv = { NAP = \"1\" }\n\
          [pool.p.autoscale]\ntarget_ready_per_worker = 1\nidle_after = \"1s\"\n",
     );
     let ids: Vec<String> = (0..12)
-        .map(|i| create(&e, "work", &format!("t{i}"), &[]))
+        .map(|i| create(&e, "jobs", &format!("t{i}"), &[]))
         .collect();
     until(
         "the pool to grow to its max",
@@ -647,12 +653,12 @@ fn escalation_scenario_retries_one_tier_up_from_the_old_branch() {
     let f = Fleet::up(
         &e,
         "e",
-        "[pool.fast]\nmodel = \"haiku\"\nselect = \"work/\"\ncount = 1\n\
-         [pool.mid]\nmodel = \"sonnet\"\nselect = \"work/\"\ncount = 1\n\
-         [pool.strong]\nmodel = \"opus\"\nselect = \"work/\"\ncount = 1\n",
+        "[pool.fast]\nmodel = \"haiku\"\nselect = \"jobs/\"\ncount = 1\n\
+         [pool.mid]\nmodel = \"sonnet\"\nselect = \"jobs/\"\ncount = 1\n\
+         [pool.strong]\nmodel = \"opus\"\nselect = \"jobs/\"\ncount = 1\n",
     );
     // Swap in this scenario's catalog; reload so the fleet runs it.
-    std::fs::write(e.home().join("models.toml"), ESCALATION_MODELS).unwrap();
+    std::fs::write(e.home().join("cork.toml"), ESCALATION_MODELS).unwrap();
     f.ctl(&e, &["reload"]);
     let cfg = f.config.to_str().unwrap().to_string();
 
@@ -661,7 +667,7 @@ fn escalation_scenario_retries_one_tier_up_from_the_old_branch() {
     let parent = format!("parent={feature}");
     let old = create(
         &e,
-        "work",
+        "jobs",
         "Make the importer stream large files",
         &[
             "--needs",
@@ -678,7 +684,7 @@ fn escalation_scenario_retries_one_tier_up_from_the_old_branch() {
         &[
             "--json",
             "wait",
-            "work/",
+            "jobs/",
             "--label",
             &parent,
             "--type",
@@ -755,7 +761,7 @@ fn escalation_scenario_retries_one_tier_up_from_the_old_branch() {
     // Both children show under the feature.
     let kids = e.json(&["task", "list", "--label", &parent]);
     assert_eq!(kids["tasks"].as_array().unwrap().len(), 2);
-    // Finished work is never redone through a replacement (HANDOFF 6.8.3);
+    // Finished jobs is never redone through a replacement (HANDOFF 6.8.3);
     // the tier limits are covered in cork-fleet's escalation tests.
     e.expect(3, &["task", "escalate", &retry, "--config", &cfg]);
 }
@@ -763,7 +769,7 @@ fn escalation_scenario_retries_one_tier_up_from_the_old_branch() {
 #[test]
 fn escalating_a_ready_task_cancels_it() {
     let e = Env::new();
-    std::fs::write(e.home().join("models.toml"), ESCALATION_MODELS).unwrap();
+    std::fs::write(e.home().join("cork.toml"), ESCALATION_MODELS).unwrap();
     let old = create(&e, "parked", "write docs", &["--needs", "docs"]);
     let r = e.json(&["task", "escalate", &old]);
     assert_eq!(r["canceled_old"], true);
@@ -786,11 +792,11 @@ fn the_supervisor_serves_metrics_with_the_usage_its_workers_report() {
         &e,
         "m",
         &format!(
-            "metrics_port = {port}\n[pool.cheap]\nmodel = \"haiku\"\nselect = \"work/\"\ncount = 2\ncommand = [\"sh\", \"-c\", \"printf '{{\\\"input_tokens\\\":100,\\\"output_tokens\\\":10,\\\"cost_usd\\\":0.25}}' > $CORK_USAGE; echo ok\"]\n"
+            "metrics_port = {port}\n[pool.cheap]\nmodel = \"haiku\"\nselect = \"jobs/\"\ncount = 2\ncommand = [\"sh\", \"-c\", \"printf '{{\\\"input_tokens\\\":100,\\\"output_tokens\\\":10,\\\"cost_usd\\\":0.25}}' > $CORK_USAGE; echo ok\"]\n"
         ),
     );
     let ids: Vec<String> = (0..3)
-        .map(|i| create(&e, "work", &format!("t{i}"), &[]))
+        .map(|i| create(&e, "jobs", &format!("t{i}"), &[]))
         .collect();
     for id in &ids {
         e.wait_state(id, "completed", Duration::from_secs(20));
@@ -850,13 +856,13 @@ fn the_supervisor_serves_metrics_with_the_usage_its_workers_report() {
 #[test]
 fn pattern_pools_route_report_overlaps_and_explain() {
     let e = Env::new();
-    let pools = "[pool.tests]\nmodel = \"haiku\"\nselect = \"work/*/tests\"\n\
+    let pools = "[pool.tests]\nmodel = \"haiku\"\nselect = \"jobs/*/tests\"\n\
                  [pool.general]\nmodel = \"sonnet\"\nselect = [\"**\", \"!docs/\"]\n\
                  [pool.docs]\nmodel = \"opus\"\nselect = \"docs/\"\n";
     let f = Fleet::up(&e, "pat", pools);
-    let t = create(&e, "work/api/tests", "test it", &[]);
-    let g = create(&e, "work/app", "build it", &[]);
-    let l = create(&e, "docs/login", "write it", &[]);
+    let t = create(&e, "jobs/api/tests", "test it", &[]);
+    let g = create(&e, "jobs/app", "build it", &[]);
+    let l = create(&e, "docs", "write it", &[]);
     for (id, who) in [(&t, "haiku"), (&g, "sonnet"), (&l, "opus")] {
         e.wait_state(id, "completed", Duration::from_secs(15));
         let r = e.json(&["task", "show", id])["task"]["result"].clone();
@@ -872,7 +878,7 @@ fn pattern_pools_route_report_overlaps_and_explain() {
         .collect();
     assert_eq!(
         o,
-        ["general and tests overlap on work/api/tests; tests wins (cheaper)"]
+        ["general and tests overlap on jobs/api/tests; tests wins (cheaper)"]
     );
     let text = e.ok(&["team", "status", "--fleet", "pat"]);
     assert!(text.contains("tests wins (cheaper)"), "{text}");
@@ -891,11 +897,11 @@ fn pattern_pools_route_report_overlaps_and_explain() {
     let cfg = format!("--config={}", f.config.display());
     let out = e.ok(&["team", "match", &t, &cfg]);
     assert!(
-        out.contains("task in work/api/tests, needs nothing"),
+        out.contains("task in jobs/api/tests, needs nothing"),
         "{out}"
     );
     assert!(
-        out.contains("pool tests (haiku): covers (select work/*/tests matched)"),
+        out.contains("pool tests (haiku): covers (select jobs/*/tests matched)"),
         "{out}"
     );
     assert!(
@@ -903,7 +909,7 @@ fn pattern_pools_route_report_overlaps_and_explain() {
         "{out}"
     );
     assert!(
-        out.contains("pool docs (opus): does not select work/api/tests (docs/ only)"),
+        out.contains("pool docs (opus): does not select jobs/api/tests (docs/ only)"),
         "{out}"
     );
     let out = e.ok(&[
@@ -940,7 +946,7 @@ fn the_fleet_posts_its_pools_so_the_board_knows_them_before_any_task() {
     let mut f = Fleet::up(
         &e,
         "r",
-        "[pool.p]\nmodel = \"haiku\"\nselect = \"work/\"\ncount = 2\n",
+        "[pool.p]\nmodel = \"haiku\"\nselect = \"jobs/\"\ncount = 2\n",
     );
     // No task yet: the roster alone says which pools are there.
     until("roster up", Duration::from_secs(10), || {

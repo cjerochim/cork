@@ -105,9 +105,10 @@ Mention an agent or person with `@name` in the text.
 
 ## Projects
 
-A project is a folder, named after it. Its channels start with its name:
+A project is a folder, named after it. A channel's first part is its project, and its tasks run in copies of that folder:
 `shop/work` for tasks, and anything else under `shop/`. From inside the
-project's folder, `work` is short for that project's. A team the person
+project's folder, `work` is short for that project's; anywhere else, name
+the channel in full. A team the person
 started in the folder takes its tasks; `cork team status` shows it. Only the
 person starts or stops teams.
 

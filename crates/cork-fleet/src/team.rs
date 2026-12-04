@@ -1,10 +1,10 @@
-//! Where teams come from (HANDOFF 24.3, 24.4).
+//! Where teams and models come from (HANDOFF 24.3, 24.4, 26.6).
 //!
-//! A team is a named set of pools, `[team.<name>]`, in a team file. One
-//! lookup rule finds teams and models alike: **the project's `cork.toml`
-//! first, then the files it includes, then `<home>/teams.toml` and the files
-//! that includes. The first match wins.** The home `models.toml` comes last,
-//! for models only.
+//! One file name at two levels: `<home>/cork.toml` is the machine's
+//! default, and `cork.toml` in a project's folder overrides it by name. One
+//! lookup rule finds every `default`, `[model]`, `[team]` and `[keywords]`
+//! entry: **the project's file first, then the files it includes, then the
+//! home file and the files that includes. The first match wins.**
 
 use crate::catalog::Catalog;
 use crate::config::Fleet;
@@ -13,20 +13,20 @@ use std::path::{Path, PathBuf};
 
 /// The project file at a project's root (24.4).
 pub const PROJECT_FILE: &str = "cork.toml";
-/// The home team file (24.3).
-pub const HOME_FILE: &str = "teams.toml";
+/// The home file (26.6): the same name and shape as a project's.
+pub const HOME_FILE: &str = "cork.toml";
+/// The home files of 0.4, which the home `cork.toml` replaces (26.6).
+pub const OLD_HOME_FILES: [&str; 2] = ["teams.toml", "models.toml"];
 
 /// What a file is, which decides the keys it may hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     /// The project's `cork.toml`: `name`, `default`, `include`, teams, models.
     Project,
-    /// The home `teams.toml`: `default`, `max_workers`, `include`, teams, models.
+    /// The home `cork.toml`: `default`, `max_workers`, `include`, teams, models.
     Home,
     /// A file named by `include`: `include`, teams, models.
     Include,
-    /// The home `models.toml`: models only.
-    Catalog,
 }
 
 /// One file read, in lookup order.
@@ -56,11 +56,11 @@ pub struct Teams {
     pub default: Option<String>,
     /// Where `default` came from.
     pub default_from: Option<PathBuf>,
-    /// `max_workers` at the top of home `teams.toml`: the machine cap (24.6).
+    /// `max_workers` at the top of the home `cork.toml`: the machine cap (24.6).
     pub machine_cap: Option<usize>,
     pub catalog: Catalog,
-    /// The file the catalog's models came from, for messages.
-    pub models_path: PathBuf,
+    /// The home file, for messages.
+    pub home_file: PathBuf,
 }
 
 fn allowed(kind: Kind) -> &'static [&'static str] {
@@ -78,7 +78,6 @@ fn allowed(kind: Kind) -> &'static [&'static str] {
             "model",
         ],
         Kind::Include => &["include", "team", "keywords", "aliases", "model"],
-        Kind::Catalog => &["keywords", "aliases", "model"],
     }
 }
 
@@ -111,7 +110,7 @@ fn read(path: &Path, kind: Kind) -> Result<Option<Source>, String> {
         if !allowed(kind).contains(&k.as_str()) {
             let why = match (kind, k.as_str()) {
                 (Kind::Project | Kind::Include, "max_workers") => {
-                    "; the machine cap is set only in the home teams.toml (24.6)"
+                    "; the machine cap is set only in the home cork.toml (24.6)"
                 }
                 (Kind::Include, "default" | "name") => "; set it in the project's cork.toml",
                 (Kind::Home, "name") => "; a project's name is set in its own cork.toml",
@@ -181,15 +180,14 @@ impl Teams {
         if let Some(root) = project_root {
             read_tree(&root.join(PROJECT_FILE), Kind::Project, &mut sources)?;
         }
-        read_tree(&home.join(HOME_FILE), Kind::Home, &mut sources)?;
-        let models_path = home.join("models.toml");
-        if let Some(m) = read(&models_path, Kind::Catalog)? {
-            sources.push(m);
-        }
-        Self::from_sources(sources, models_path)
+        let home_file = home.join(HOME_FILE);
+        // A project file is read first, so a home file of the same path
+        // (a project at ~/.config/cork) is not read twice.
+        read_tree(&home_file, Kind::Home, &mut sources)?;
+        Self::from_sources(sources, home_file)
     }
 
-    fn from_sources(sources: Vec<Source>, models_path: PathBuf) -> Result<Self, String> {
+    fn from_sources(sources: Vec<Source>, home_file: PathBuf) -> Result<Self, String> {
         let mut project_name = None;
         let mut default = None;
         let mut default_from = None;
@@ -232,7 +230,7 @@ impl Teams {
             default_from,
             machine_cap,
             catalog,
-            models_path,
+            home_file,
         })
     }
 
@@ -270,7 +268,7 @@ impl Teams {
             .map(|f| f.name)
             .collect();
         let have = if names.is_empty() {
-            "there are no teams; run `cork init` to write ~/.config/cork/teams.toml".to_string()
+            "there are no teams; run `cork init` to write ~/.config/cork/cork.toml".to_string()
         } else {
             format!("the teams are {}", names.join(", "))
         };
@@ -279,7 +277,7 @@ impl Teams {
             (None, Some(d)) => d.clone(),
             (None, None) => {
                 return Err(format!(
-                    "no team named and no `default` set (in this project's cork.toml or the home teams.toml); {have}"
+                    "no team named and no `default` set (in this project's cork.toml or the home cork.toml); {have}"
                 ));
             }
         };
@@ -308,7 +306,7 @@ impl Teams {
                     table,
                     self.catalog.clone(),
                     &s.path,
-                    self.models_path.clone(),
+                    self.home_file.clone(),
                 );
             }
         }
@@ -390,21 +388,26 @@ tier = 2
 keywords = ["code"]
 "#;
 
+    /// The home file: `top` (keys and teams) and then the models.
+    fn home_with(home: &Path, top: &str) {
+        std::fs::write(home.join(HOME_FILE), format!("{top}\n{MODELS}")).unwrap();
+    }
+
     fn dirs() -> (tempfile::TempDir, PathBuf, PathBuf) {
         let t = tempfile::tempdir().unwrap();
         let home = t.path().join("home");
         let proj = t.path().join("shop");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::create_dir_all(&proj).unwrap();
-        std::fs::write(home.join("models.toml"), MODELS).unwrap();
+        std::fs::write(home.join(HOME_FILE), MODELS).unwrap();
         (t, home, proj)
     }
 
     #[test]
     fn home_teams_build_inside_the_project() {
         let (_t, home, proj) = dirs();
-        std::fs::write(
-            home.join(HOME_FILE),
+        home_with(
+            &home,
             r#"
 default = "mixed"
 max_workers = 6
@@ -415,8 +418,7 @@ select = "docs/"
 model = "haiku"
 count = 3
 "#,
-        )
-        .unwrap();
+        );
         let t = Teams::load(&home, Some(&proj)).unwrap();
         assert_eq!(t.machine_cap, Some(6));
         assert_eq!(t.pick(None).unwrap(), "mixed");
@@ -441,11 +443,10 @@ count = 3
             "[team.front.pool.a]\nmodel = \"haiku\"\n[model.opus]\ncommand = [\"o\"]\ntier = 3\n",
         )
         .unwrap();
-        std::fs::write(
-            home.join(HOME_FILE),
+        home_with(
+            &home,
             "default = \"mixed\"\n[team.mixed.pool.a]\nmodel = \"haiku\"\n",
-        )
-        .unwrap();
+        );
         std::fs::write(
             proj.join(PROJECT_FILE),
             "default = \"front\"\nname = \"shop-2\"\ninclude = [\"../shared/frontend.toml\"]\n\
@@ -464,7 +465,7 @@ count = 3
         let f = t.build("mixed", "shop-2").unwrap();
         assert_eq!(f.pools["b"].model.name, "opus");
         assert!(t.build("front", "shop-2").is_ok());
-        assert_eq!(t.files().len(), 4);
+        assert_eq!(t.files().len(), 3);
     }
 
     #[test]
