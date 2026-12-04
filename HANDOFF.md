@@ -2201,125 +2201,49 @@ Agents run by a team (`CORK_TASK` set) cannot start, scale or stop a team, as th
 10. `cork team up`, `scale`, `drain`, `reload` and `down` refuse under `CORK_TASK`.
 11. Machine cap: with `max_workers = 2` and two teams of 3 dummy workers each, never more than 2 tasks run at once, and a team shows as waiting. A slot is freed when its holder ends. A team below its `min`, then the longest waiting, gets the next free slot. A `max_workers` at the top of a `cork.toml` is refused.
 
-## 25. Just a board, just workers, and whoever is leading
+## 25. The mental model
 
-**Status (2026-12-04):** direction agreed with Chris in discussion; this is the written design for his review. Not built.
+**Status (2026-12-04):** concepts agreed with Chris in discussion. This page is only the pieces and how they relate: no commands, config or code yet. Those come once this reads right.
 
-**Why:** the first real run (the Todo app) worked, but it was clunky. Posting needed the right folder or a hand-typed channel. The lead agent wrote a summary and stopped, leaving seven loose branches. And whoever posted the work had nothing simple to watch.
+**Why:** the first real run (the Todo app) worked, but felt clunky. Saying which project was fiddly, the lead agent stopped without joining the work up, and whoever posted the work had nothing simple to watch. The fix is a simpler model, not more parts.
 
-**The new idea:** Cork is only a board. There are only workers. "Lead" is not a kind of agent Cork starts; it is a role that **whatever tool is active right now** takes on: Claude in a chat, Codex, a new session tomorrow, or Chris himself.
+**The picture:** a job site with a whiteboard. Jobs are written on the board. Tradespeople take jobs and work until each is finished or stuck. A site manager can come and go; the trades keep working. Tomorrow a different site manager reads the board and carries on.
 
-The analogy: a job site with a whiteboard. Tradespeople (workers) take jobs off the board and keep working whether or not the site manager is there. The site manager (the lead) is whoever has put their name on the board today. They can go home; the trades carry on until each job is done, stuck or failed. Tomorrow someone else signs in as site manager, reads the board, and carries on.
+### The pieces
 
-### 25.1 The shape in four lines
+**Board.** The one lasting place where work lives. It keeps the full record of what happened and makes no decisions. Everything else reads from it and writes to it.
 
-1. **The board** holds tasks: post, claim, lease, history. Nothing else.
-2. **Workers** take tasks from a channel and work until each one is done, blocked or failed. They need nobody watching.
-3. **The lead** is any tool that declares itself lead of a channel. It holds a lease on the channel, like a worker holds a lease on a task, and loses it when it goes quiet.
-4. **Integration is a task.** The plan ends with one "integrate and test" task that waits on all the others. Any worker takes it, and its result is the one branch to review.
+**Channel.** A named area of work on the board. Its first part is the project, as in `testproject/work`. Naming the channel in full is the only way to say which project: no separate project setting, no guessing from the folder you are in.
 
-### 25.2 What an agent needs
+**Task.** A piece of work posted to a channel. It is waiting, then in progress, then ends as done, blocked (needs a person) or failed. A task can depend on others, and waits until they are done.
 
-Three things, nothing more:
+**Worker.** Anything that picks up a task and does it. All workers are equal. There is no special lead worker.
 
-- **The board's address** (`cork whoami`, or the URL).
-- **The channel**, such as `testproject/work`. The channel names the project, so it works from any folder.
-- **The lead skill** (`cork skill lead`, or `/skills/lead`): how to plan, post, follow and answer.
+**Lead.** A role, not a worker. Whatever tool is active (Claude in a chat, Codex, a new session tomorrow) says "I am leading this channel". Only one lead at a time. When it goes quiet the role is free, and anyone can take over by reading the channel's history.
 
-Folders only matter on the machine where the team runs (24): `cork team up` in a folder still decides which folder workers copy. Posting never depends on where you stand.
+**Claim.** One pattern for "this is mine for now". A worker claims a task; a lead claims a channel. A claim lapses when its holder goes quiet, so nothing stays stuck to someone who left.
 
-### 25.3 Posting from anywhere
+**Team.** A reusable staffing recipe: which kinds of workers, how many, and spend limits. There is one default for the whole machine, and a project can set its own, in a file of the same name and shape that overrides the default. A team is started inside the project's folder, because its workers work on that folder's code. One cap on workers holds across every team on the machine.
 
-A full channel always works, from any folder: `cork tasks create testproject/work --file plan.json`. Inside a project's folder, `work` is still short for it (24.9).
+### How they fit together
 
-What changes: outside a project, a bare `work` is **refused** (today it is posted to a channel no team takes, with a warning), with the projects Cork knows: "which project? known: testproject, shop".
+1. Someone, or some tool, becomes **lead** of a channel by claiming it.
+2. The lead **plans** and posts tasks to the channel, saying which depend on which.
+3. The project's **team** supplies **workers**, who claim tasks and work on them. They carry on with nobody watching, until every task is done, blocked or failed.
+4. **Joining the work up is just the last task.** It depends on all the others, so it runs once they are done, and its result is the one finished branch to review.
+5. The lead **watches** the channel and acts when needed: answers or relays questions, retries struggling tasks, resizes the team. It can leave at any time; the next lead picks up from the board.
+6. **Merging into main stays the person's call.**
 
-Over HTTP it is the existing `POST /v1/tasks` and `POST /v1/tasks/plan` with the full channel. No new call.
+### What the lead may do
 
-### 25.4 Leading a channel
+Full control of its own channel: look, watch, plan, post, retry, answer, and resize the team. Always within the team's limits, the machine's cap and the budget. Nothing outside its channel, and never the final merge.
 
-```bash
-cork lead testproject/work           # I am leading this channel now
-cork lead testproject/work --status  # who leads it, since when
-cork lead testproject/work --release # I am done leading
-```
+### What this removes from today's Cork
 
-- **One lead at a time.** Leading is a lease on the channel, the same pattern as a task claim: it has a time limit, and it is renewed while the lead is active (any `cork` command it runs on that channel, and `cork follow` while it runs).
-- **It lapses when the tool goes quiet**, for example when Chris closes the app. Nothing stops: workers carry on.
-- **Anyone can take over** once it has lapsed, with `cork lead` again. Taking over a live lead needs `--take`, and the board records who took it from whom.
-- **Leading is optional.** Posting, claiming and working never need a lead. The lease only says who is minding the channel, so two tools don't both plan and answer at once, and so the board can show "led by Claude (Chris's thread), active 2 min ago".
-- **Questions go to the lead.** A worker that blocks on a question @mentions the lead if there is one, else the person who posted the task.
-
-### 25.5 Integration is the last task
-
-The lead's plan ends with an integrate task that waits on the rest:
-
-```json
-{ "key": "integrate", "after": ["scaffold", "store", "styles", "wire", "filters", "theme"],
-  "text": "Merge all earlier work into one branch, run node --test, fix anything that clashes." }
-```
-
-- When it is ready, Cork makes its copy with **every dependency's branch already merged in**, so the worker starts from the combined work. (Today each worker merges its dependencies by hand; Cork does it for every task now, the same way.)
-- A clash Cork cannot merge is left for the worker to fix, as part of the task.
-- Its result names its branch: **that is the feature**. One branch to review.
-- **Tidying:** `cork projects prune` also removes the branches and copies of completed tasks whose work is already inside another completed task's branch. Nothing unmerged is removed.
-
-The lead skill says to always end a plan this way. It is a convention in the skill, not a special kind of task, so the board stays simple.
-
-### 25.6 Following along
-
-```bash
-cork follow testproject/work --label feature=todo
-```
-
-- Prints what happens as it happens: tasks started, done, failed, blocked, escalated, and cost so far. Joining late shows the story from the start.
-- **Exits when the lead has something to do:** **0** everything settled and done (prints the integrate task's branch), **2** something needs you (prints the question and the `cork reply` / `cork tasks unblock` lines), **1** something failed. After acting, run it again; it carries on.
-- `--json`: one event per line, for tools. Over HTTP it is the existing `GET /v1/events/stream` with the channel and label.
-- While it runs, it renews the lead's lease (25.4).
-
-So Claude Code can run `cork follow` in the background and be woken exactly when it has something to do. If Chris closes the app, workers carry on, and the next session runs `cork lead` and `cork follow` to pick up where things are.
-
-How the lines look follows the output-formatting work (separate thread).
-
-### 25.7 Starting the team when work arrives
-
-Workers still run on the machine, inside the project's folder: `cork team up` there picks the folder (24). What changes is that a folder can say, once, that posting work may start its team:
-
-```toml
-# cork.toml in the project's folder
-start = "when-work-arrives"
-```
-
-- When a task is posted to that project and no team is running for it, the board starts the folder's team itself, the same as `cork team up --detach` there. When the team has had nothing to do for 15 minutes, it stops.
-- Only folders that say so. Without the line nothing changes: work waits until someone runs `cork team up`. Starting a team costs money, so this is the folder's owner's choice, made in the folder, never by the tool that posts.
-- Only the board on the same machine does it, and only for a folder it knows from a team record (the folder has run `cork team up` once, 24.8). A channel names a project, never a folder, so a post can never point the board at a new folder.
-- The machine-wide worker cap (24.6) still holds.
-- Agents (`CORK_TASK` set) posting follow-up tasks do start it too: the folder has already said yes.
-
-So for a folder that opts in, the whole flow from any tool is: post to `testproject/work`, then `cork follow`.
-
-### 25.8 What goes away
-
-- The **lead pool**, the long-running lead agent, and its time-limited run.
-- The **`features` channel** and the `kind=feature` label. A feature is just a plan posted to a channel, grouped by a label (`feature=todo`).
-- The old **lead skill** (the agent Cork started). The **client skill becomes the new lead skill**: the guide for whoever leads, now with planning, routing by keyword, the integrate task, escalation and answering questions. `cork skill client` stays as another name for one release.
-
-What stays: workers, pools, teams (24), dependencies, escalation (`cork tasks escalate`, run by whoever leads), and the worker skill.
-
-### 25.9 Done when
-
-1. A plan posted to `p/work` from an unrelated folder is accepted; a bare `work` there is refused with the known projects.
-2. `cork lead` gives one lease per channel; a second lead is refused until it lapses or uses `--take`; the board shows the lead.
-3. A dummy team finishes a plan with no lead active at any point, stopping at done, blocked or failed.
-4. A task with dependencies starts in a copy with their branches merged; the integrate task's branch holds all of them.
-5. `cork follow` exits 0, 2 and 1 in those cases, picks up where it left after an answer, and gives the same events as `GET /v1/events/stream`.
-6. `cork projects prune` removes only branches whose work is inside another completed branch.
-7. Teams no longer have a lead pool; old configs with one get a clear message.
-8. A post to a project whose `cork.toml` says `start = "when-work-arrives"` starts its dummy team, which stops after being idle; a project without the line is left alone, and a project with no team record is never started.
-
-All tests use dummy workers. None runs a paid agent.
-
-### 25.10 Not in this section
-
-- How command output looks (spinners, colours, detaching): its own thread.
-- More detail in the `inspect` board: later.
+- The **lead worker**: the lead pool in teams, the lead skill an agent ran, and its long-running lead task.
+- The **`features` channel** and the "feature" task kind. A feature is just a plan of tasks in a channel.
+- **Guessing the project from the folder** when posting, and posting to a channel that belongs to no project.
+- **Project registration** left from 0.3.0 (adding and removing project folders), already replaced by teams.
+- **`teams.toml`** as a separate name: the default lives in the machine-wide `cork.toml`, the same file name and shape as a project's.
+- The **client skill** as a separate thing: it becomes the guide for whoever leads.
+- **Workers merging their dependencies by hand**, and the scatter of task branches left behind once the last task has joined them up.
