@@ -569,7 +569,10 @@ fn a_0_4_home_moves_to_one_cork_toml() {
     let o = run_in(&e, &shop, &["team", "list"]);
     assert_eq!(o.status.code(), Some(0), "{o:?}");
     let err = String::from_utf8_lossy(&o.stderr);
-    assert!(err.contains("wrote") && err.contains("cork.toml"), "{err}");
+    assert!(
+        err.contains("✓ moved your settings into") && err.contains("cork.toml"),
+        "{err}"
+    );
     let names = |o: &std::process::Output| -> Vec<String> {
         String::from_utf8_lossy(&o.stdout)
             .lines()

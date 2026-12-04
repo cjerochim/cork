@@ -19,6 +19,29 @@ pub fn clock(ms: i64) -> String {
     format!("{:02}:{:02}", day / 3600, day % 3600 / 60)
 }
 
+/// Milliseconds since the epoch as local `YYYY-MM-DD HH:MM:SS`.
+pub fn stamp(ms: i64) -> String {
+    let secs = ms.div_euclid(1000);
+    #[cfg(unix)]
+    {
+        let t = secs as libc::time_t;
+        // SAFETY: localtime_r writes only into `tm`, which outlives the call.
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        if !unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
+            return format!(
+                "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+                tm.tm_year + 1900,
+                tm.tm_mon + 1,
+                tm.tm_mday,
+                tm.tm_hour,
+                tm.tm_min,
+                tm.tm_sec
+            );
+        }
+    }
+    format!("{} UTC", clock(ms))
+}
+
 /// Now, as `clock` reads it.
 pub fn now_ms() -> i64 {
     SystemTime::now()

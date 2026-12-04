@@ -273,7 +273,7 @@ fn unknown_usage_is_counted_not_zero() {
     assert!(close(h.usage.cost_usd, 1.1));
     assert_eq!(h.usage.input_tokens, 1_001_000);
     let text = render_text(&r);
-    assert!(text.contains("1 attempts have unknown usage"), "{text}");
+    assert!(text.contains("1 attempt reported no usage"), "{text}");
     assert!(text.contains("$0.80?"), "{text}");
 }
 

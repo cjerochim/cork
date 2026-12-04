@@ -527,7 +527,10 @@ fn skill_cmd(cmd: &SkillCmd, json: bool) -> Result<i32, ClientError> {
     use cork_core::skills;
     let find = |n: &str| {
         if n == skills::CLIENT {
-            eprintln!("cork: the client skill is now the lead skill (`cork skill show lead`)");
+            out::warn(
+                "the client skill is now the lead skill",
+                Some("Read it with `cork skill show lead`."),
+            );
         }
         skills::get(n).ok_or_else(|| usage(parse_skill(n).unwrap_err()))
     };
@@ -544,8 +547,16 @@ fn skill_cmd(cmd: &SkillCmd, json: bool) -> Result<i32, ClientError> {
             std::fs::create_dir_all(&folder).map_err(internal)?;
             let path = folder.join("SKILL.md");
             std::fs::write(&path, skill.text).map_err(internal)?;
-            println!("wrote {}", path.display());
-            println!("run this again after upgrading cork, to keep it current");
+            out::headline(
+                out::Mark::Ok,
+                &format!(
+                    "installed the {} skill at {}",
+                    skill.name,
+                    out::tilde(&path)
+                ),
+            );
+            println!();
+            out::facts(&[("Again", "after upgrading cork, to keep it current".into())]);
         }
         SkillCmd::Show { name } => print!("{}", find(name)?.text),
         SkillCmd::List if json => {
@@ -556,9 +567,13 @@ fn skill_cmd(cmd: &SkillCmd, json: bool) -> Result<i32, ClientError> {
             println!("{}", serde_json::to_string_pretty(&list).map_err(internal)?);
         }
         SkillCmd::List => {
-            for s in skills::SKILLS {
-                println!("{:<8} {}", s.name, s.summary);
-            }
+            let rows: Vec<Vec<String>> = skills::SKILLS
+                .iter()
+                .map(|s| vec![s.name.to_string(), s.summary.to_string()])
+                .collect();
+            out::table(&["SKILL", "WHAT IT IS FOR"], &rows);
+            println!();
+            out::facts(&[("Read one", "cork skill show <name>".into())]);
         }
     }
     Ok(0)
@@ -843,14 +858,18 @@ fn old_names(mut args: Vec<String>, quiet: bool) -> Vec<String> {
             (1, vec!["skill", "show"])
         }
         "post" => {
+            out::complain(
+                out::Mark::Fail,
+                "`cork post` is gone: the board holds tasks",
+            );
             eprintln!(
-                "cork: `cork post` is gone (26.11): the board holds tasks. Create one with \
-                 `cork task create`, or reply on one with `cork task reply`."
+                "  Create one with `cork task create`, or reply on one with `cork task reply`."
             );
             std::process::exit(2);
         }
         "workers" => {
-            eprintln!("cork: `cork workers` is gone; it is `cork team`");
+            out::complain(out::Mark::Fail, "`cork workers` is gone");
+            eprintln!("  It is `cork team` now.");
             std::process::exit(2);
         }
         _ => return args,
@@ -858,7 +877,10 @@ fn old_names(mut args: Vec<String>, quiet: bool) -> Vec<String> {
     let was = args[i..i + take].join(" ");
     let now = new.join(" ");
     if !quiet {
-        eprintln!("cork: `cork {was}` is now `cork {now}`; the old name goes after 0.5");
+        out::warn(
+            &format!("`cork {was}` is now `cork {now}`"),
+            Some("The old name goes after 0.5."),
+        );
     }
     let new: Vec<String> = new.into_iter().map(String::from).collect();
     args.splice(i..i + take, new);
@@ -866,7 +888,10 @@ fn old_names(mut args: Vec<String>, quiet: bool) -> Vec<String> {
 }
 
 fn main() {
-    let cli = Cli::parse_from(old_names(std::env::args().collect(), false));
+    let cli = match Cli::try_parse_from(old_names(std::env::args().collect(), false)) {
+        Ok(cli) => cli,
+        Err(e) => std::process::exit(usage_error(e)),
+    };
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
     let code = rt.block_on(dispatch(cli));
     // Do not wait for stray blocking tasks (such as a stdin read).
@@ -877,11 +902,72 @@ fn main() {
 async fn dispatch(cli: Cli) -> i32 {
     match main_inner(cli).await {
         Ok(code) => code,
+        Err(e) if e.code == "not_found" => {
+            out::error(&format!(
+                "{}; check the id with `cork task list`",
+                e.message
+            ));
+            e.exit_code()
+        }
         Err(e) => {
-            out::complain(out::Mark::Fail, &e.message);
+            out::error(&e.message);
             e.exit_code()
         }
     }
+}
+
+/// A command line clap could not read, in the same style as every other
+/// error: what was wrong, then where to look. Help and version print as
+/// clap writes them.
+fn usage_error(e: clap::Error) -> i32 {
+    use clap::error::ErrorKind;
+    if matches!(
+        e.kind(),
+        ErrorKind::DisplayHelp
+            | ErrorKind::DisplayVersion
+            | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+    ) {
+        e.exit();
+    }
+    let text = e.render().to_string();
+    let mut what = String::new();
+    let mut tips = Vec::new();
+    let mut help = "cork --help".to_string();
+    for l in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if let Some(tip) = l.strip_prefix("tip: ") {
+            tips.push(out::capital(tip));
+        } else if let Some(usage) = l.strip_prefix("Usage: ") {
+            let words: Vec<&str> = usage
+                .split_whitespace()
+                .take_while(|w| !w.starts_with(['[', '<', '-']))
+                .collect();
+            help = format!("{} --help", words.join(" "));
+        } else if l.starts_with("For more information") {
+        } else if what.is_empty() {
+            what = l.trim_start_matches("error: ").to_string();
+        } else {
+            // A list under the first line, such as the missing arguments.
+            let sep = if what.ends_with(':') { " " } else { ", " };
+            what = format!("{what}{sep}{l}");
+        }
+    }
+    // Clap's wording, in Cork's plainer words.
+    what = what
+        .replace(
+            "the following required arguments were not provided:",
+            "missing",
+        )
+        .replace("unrecognized subcommand", "unknown command")
+        .replace("unexpected argument", "unknown argument");
+    if let Some(w) = what.strip_suffix(" found") {
+        what = w.to_string();
+    }
+    out::complain(out::Mark::Fail, &what);
+    for t in tips {
+        eprintln!("  {t}");
+    }
+    eprintln!("  See `{help}`");
+    2
 }
 
 fn internal(e: impl std::fmt::Display) -> ClientError {
@@ -943,9 +1029,12 @@ async fn main_inner(cli: Cli) -> Result<i32, ClientError> {
             },
         } => {
             serve::rotate(&home).map_err(|e| ClientError::new("internal", e))?;
-            println!(
-                "rotated the token in {}",
-                home::daemon_file(&home).display()
+            out::headline(
+                out::Mark::Ok,
+                &format!(
+                    "rotated the token in {}",
+                    out::tilde(&home::daemon_file(&home))
+                ),
             );
             return Ok(0);
         }
@@ -956,11 +1045,13 @@ async fn main_inner(cli: Cli) -> Result<i32, ClientError> {
                 .await
                 .map_err(|e| ClientError::new("internal", e))?;
             if diff.is_empty() {
-                println!("projections match the log");
+                out::headline(out::Mark::Ok, "projections match the log");
                 return Ok(0);
             }
+            out::headline(out::Mark::Fail, "projections differ from the log");
+            println!();
             for l in &diff {
-                println!("{l}");
+                println!("  {l}");
             }
             return Ok(1);
         }
@@ -1180,24 +1271,24 @@ async fn main_inner(cli: Cli) -> Result<i32, ClientError> {
             if json {
                 print_json(&serde_json::json!({"url": url, "opened": opened}));
             } else if opened {
-                println!("opened the board; the link works once, within a minute");
+                out::headline(out::Mark::Ok, "opened the board in your browser");
             } else {
                 println!("{url}");
-                eprintln!("open that link within a minute; it works once");
+                eprintln!("  Open that link within a minute; it works once.");
             }
         }
         Cmd::Whoami => {
-            eprintln!(
-                "cork: `cork whoami` is now part of `cork board status`; the old name goes after 0.5"
+            out::warn(
+                "`cork whoami` is now part of `cork board status`",
+                Some("The old name goes after 0.5."),
             );
             let w = client.whoami().await?;
             if json {
                 print_json(&serde_json::to_value(&w).map_err(internal)?);
             } else {
-                println!(
-                    "{} on board {} ({}), head {}",
-                    w.actor, w.board, w.board_id, w.head
-                );
+                out::headline(out::Mark::Ok, &format!("you are {}", w.actor));
+                println!();
+                out::facts(&[("Board", w.board), ("Position", w.head.to_string())]);
             }
         }
         Cmd::Channel { cmd } => return channel_cmd(&client, &home, cmd, json).await,
@@ -1208,8 +1299,9 @@ async fn main_inner(cli: Cli) -> Result<i32, ClientError> {
             types,
             timeout,
         } => {
-            eprintln!(
-                "cork: `cork wait` becomes `cork channel watch` or `cork task watch`; it goes after 0.5"
+            out::warn(
+                "`cork wait` becomes `cork channel watch` or `cork task watch`",
+                Some("The old name goes after 0.5."),
             );
             return wait(&client, &target, &labels, mentions, &types, timeout, json).await;
         }
@@ -1220,8 +1312,9 @@ async fn main_inner(cli: Cli) -> Result<i32, ClientError> {
             after,
             from_start,
         } => {
-            eprintln!(
-                "cork: `cork tail` is now `cork channel watch --forever`; the old name goes after 0.5"
+            out::warn(
+                "`cork tail` is now `cork channel watch --forever`",
+                Some("The old name goes after 0.5."),
             );
             let mut p = vec![target_param(&target)];
             p.extend(labels.iter().map(|l| ("label", l.clone())));
@@ -1255,7 +1348,18 @@ async fn main_inner(cli: Cli) -> Result<i32, ClientError> {
         } => {
             let body = client.export().await?;
             match out {
-                Some(path) => std::fs::write(&path, body).map_err(internal)?,
+                Some(path) => {
+                    let n = body.lines().count();
+                    std::fs::write(&path, body).map_err(internal)?;
+                    out::headline(
+                        out::Mark::Ok,
+                        &format!(
+                            "exported {} to {}",
+                            out::plural(n, "event"),
+                            out::tilde(&path)
+                        ),
+                    );
+                }
                 None => print!("{body}"),
             }
         }
@@ -1382,12 +1486,15 @@ async fn tasks(
                 print_json(&v);
             } else {
                 let t: ThreadOut = serde_json::from_value(v).map_err(internal)?;
-                print_message(&t.root, true);
-                if let Some(task) = &t.task {
-                    println!("  task: {}", task.state.as_str());
-                }
+                let state = t.task.as_ref().map_or("message", |k| k.state.as_str());
+                out::headline(
+                    out::state_mark(state),
+                    &format!("{}  {state}", out::short(&t.root.message.text, 60)),
+                );
+                println!();
+                print_message(&t.root);
                 for r in &t.replies {
-                    print_message(r, true);
+                    print_message(r);
                 }
             }
         }
@@ -1437,21 +1544,29 @@ async fn tasks(
                 print_json(&v);
             } else {
                 let page: TasksPage = serde_json::from_value(v).map_err(internal)?;
-                for t in page.tasks {
-                    let holder = t
-                        .task
-                        .claim
-                        .as_ref()
-                        .map(|c| format!(" by {}", c.holder))
-                        .unwrap_or_default();
-                    let state = if t.stuck {
-                        "waiting (stuck)".to_string()
-                    } else {
-                        t.task.state.as_str().to_string()
-                    };
-                    let t = t.task;
-                    println!("{}\t{state}\t{}{holder}", t.id, t.channel);
+                if page.tasks.is_empty() {
+                    out::headline(out::Mark::Stopped, "no tasks");
+                    return Ok(0);
                 }
+                let rows: Vec<Vec<String>> = page
+                    .tasks
+                    .iter()
+                    .map(|t| {
+                        let state = if t.stuck {
+                            "waiting (stuck)".to_string()
+                        } else {
+                            t.task.state.as_str().to_string()
+                        };
+                        let holder = t.task.claim.as_ref().map(|c| c.holder.to_string());
+                        vec![
+                            t.task.id.clone(),
+                            state,
+                            t.task.channel.clone(),
+                            holder.unwrap_or_default(),
+                        ]
+                    })
+                    .collect();
+                out::table(&["TASK", "STATE", "CHANNEL", "HELD BY"], &rows);
             }
         }
         TaskCmd::Show { id, at } => {
@@ -1473,19 +1588,19 @@ async fn tasks(
                 print_json(&v);
             } else {
                 let h: HistoryOut = serde_json::from_value(v).map_err(internal)?;
-                for e in &h.events {
-                    let claim = e.data["claim_id"]
-                        .as_str()
-                        .map(|c| format!(" claim {c}"))
-                        .unwrap_or_default();
-                    println!(
-                        "{}\t{}\t{}\t{}{claim}",
-                        e.position,
-                        fmt_time(e.at),
-                        e.event_type,
-                        e.actor
-                    );
-                }
+                let rows: Vec<Vec<String>> = h
+                    .events
+                    .iter()
+                    .map(|e| {
+                        vec![
+                            out::stamp(e.at),
+                            e.event_type.clone(),
+                            e.actor.clone(),
+                            e.data["claim_id"].as_str().unwrap_or("").to_string(),
+                        ]
+                    })
+                    .collect();
+                out::table(&["WHEN", "EVENT", "WHO", "CLAIM"], &rows);
             }
         }
         TaskCmd::Create {
@@ -1502,13 +1617,12 @@ async fn tasks(
             replaces,
         } => {
             let (channel, filled) = projects::full_channel(&home, &client, &channel).await?;
-            if filled && !json {
-                eprintln!("cork: posting to {channel}");
-            } else if !json && matches!(channel.split('/').next(), Some("work")) {
-                eprintln!(
-                    "cork: {channel} belongs to no project, so no team will take it. Post from a \
-                     project's folder (start its team there with `cork team up`), or name the \
-                     channel in full: <project>/{channel}"
+            if !filled && !json && matches!(channel.split('/').next(), Some("work")) {
+                out::warn(
+                    &format!("{channel} belongs to no project, so no team will take it"),
+                    Some(&format!(
+                        "Post from a project's folder, or name the channel in full: <project>/{channel}"
+                    )),
                 );
             }
             if let Some(file) = file {
@@ -1543,7 +1657,19 @@ async fn tasks(
             if json {
                 print_json(&v);
             } else {
-                println!("{}", v["task"]["id"].as_str().unwrap_or(""));
+                let waits = v["task"]["state"] == "waiting";
+                out::headline(
+                    out::Mark::Ok,
+                    &format!(
+                        "posted {} to {}",
+                        v["task"]["id"].as_str().unwrap_or(""),
+                        v["task"]["channel"].as_str().unwrap_or("")
+                    ),
+                );
+                if waits {
+                    println!();
+                    out::facts(&[("Waits", "for the tasks it comes after".into())]);
+                }
             }
         }
         TaskCmd::Claim { id, r, lease } => {
@@ -1571,18 +1697,21 @@ async fn tasks(
             if json {
                 print_json(&v);
             } else if let Some(task) = &c.task {
-                println!("{}", task.id);
+                out::headline(out::Mark::Ok, &format!("claimed {}", task.id));
+                println!();
+                let mut facts = vec![("Channel", task.channel.clone())];
                 if let Some(root) = &c.root {
-                    println!("{}", root.text);
+                    facts.push(("Text", out::short(&root.text, 80)));
                 }
+                out::facts(&facts);
             } else {
-                eprintln!(
-                    "cork: {}",
+                out::complain(
+                    out::Mark::Stopped,
                     if code == 3 {
                         "nothing ready"
                     } else {
-                        "timed out with nothing ready"
-                    }
+                        "nothing became ready before the wait ended"
+                    },
                 );
             }
             return Ok(code);
@@ -1797,12 +1926,14 @@ fn print_id(v: &Value, json: bool) {
     if json {
         print_json(v);
     } else {
-        println!(
-            "{}",
-            v["id"]
-                .as_str()
-                .or(v["message"]["id"].as_str())
-                .unwrap_or("")
+        let m = if v["message"].is_object() {
+            &v["message"]
+        } else {
+            v
+        };
+        out::headline(
+            out::Mark::Ok,
+            &format!("posted on {}", m["thread_id"].as_str().unwrap_or("")),
         );
     }
 }
@@ -1811,15 +1942,18 @@ fn print_settled(v: &Value, json: bool) {
     if json {
         print_json(v);
     } else {
-        let replayed = if v["replayed"].as_bool() == Some(true) {
-            " (replayed)"
+        let state = v["task"]["state"].as_str().unwrap_or("");
+        let again = if v["replayed"].as_bool() == Some(true) {
+            " (already done)"
         } else {
             ""
         };
-        println!(
-            "{}\t{}{replayed}",
-            v["task"]["id"].as_str().unwrap_or(""),
-            v["task"]["state"].as_str().unwrap_or("")
+        out::headline(
+            out::state_mark(state),
+            &format!(
+                "{} is {state}{again}",
+                v["task"]["id"].as_str().unwrap_or("")
+            ),
         );
     }
 }
@@ -1831,16 +1965,8 @@ async fn channel_cmd(
     cmd: ChannelCmd,
     json: bool,
 ) -> Result<i32, ClientError> {
-    let lead_line = |l: &cork_core::lead::Lead, now: i64| {
-        let left = (l.expires_at - now).max(0) / 1000;
-        format!(
-            "{}\tled by {}\tfor {}m{:02}s more",
-            l.channel,
-            l.holder,
-            left / 60,
-            left % 60
-        )
-    };
+    let left =
+        |l: &cork_core::lead::Lead, now: i64| out::ago(((l.expires_at - now).max(0) / 1000) as u64);
     let (op, channel, body) = match cmd {
         ChannelCmd::Watch { channel, w } => {
             let channel = projects::full_channel(home, client, &channel).await?.0;
@@ -1853,7 +1979,6 @@ async fn channel_cmd(
                 return Ok(0);
             }
             let c: ChannelsOut = serde_json::from_value(v).map_err(internal)?;
-            let now = client.whoami().await?.now;
             let mut open: std::collections::BTreeMap<String, usize> = Default::default();
             for state in ["waiting", "ready", "claimed", "blocked"] {
                 for t in watch::tasks(client, "**", Some(state)).await? {
@@ -1861,18 +1986,24 @@ async fn channel_cmd(
                 }
             }
             let mut seen = std::collections::BTreeSet::new();
+            let mut rows = vec![];
             for ch in &c.channels {
                 seen.insert(ch.path.clone());
                 let lead = match &ch.lead {
-                    Some(l) if l.channel == ch.path => format!("led by {}", l.holder),
-                    Some(l) => format!("led by {} (via {})", l.holder, l.channel),
-                    None => "no lead".to_string(),
+                    Some(l) if l.channel == ch.path => l.holder.to_string(),
+                    Some(l) => format!("{} (via {})", l.holder, l.channel),
+                    None => String::new(),
                 };
                 let n = open.get(&ch.path).copied().unwrap_or(0);
-                println!("{}\t{n} open\t{lead}", ch.path);
+                rows.push(vec![ch.path.clone(), n.to_string(), lead]);
             }
             for l in c.leads.iter().filter(|l| !seen.contains(&l.channel)) {
-                println!("{}", lead_line(l, now));
+                rows.push(vec![l.channel.clone(), "0".into(), l.holder.to_string()]);
+            }
+            if rows.is_empty() {
+                out::headline(out::Mark::Stopped, "no channels yet");
+            } else {
+                out::table(&["CHANNEL", "OPEN", "LED BY"], &rows);
             }
             return Ok(0);
         }
@@ -1900,17 +2031,22 @@ async fn channel_cmd(
                 }));
                 return Ok(0);
             }
-            println!("{channel}");
-            match &lead {
-                Some(l) => println!("{}", lead_line(l, now)),
-                None => println!("no lead"),
-            }
-            if counts.is_empty() {
-                println!("no tasks");
-            }
-            for (state, n) in counts {
-                println!("{n}\t{state}");
-            }
+            out::headline(out::Mark::Running, &channel);
+            println!();
+            let lead = match &lead {
+                Some(l) => format!("{}, for {} more", l.holder, left(l, now)),
+                None => "nobody".into(),
+            };
+            let tasks = if counts.is_empty() {
+                "none".to_string()
+            } else {
+                counts
+                    .iter()
+                    .map(|(state, n)| format!("{n} {state}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            out::facts(&[("Led by", lead), ("Tasks", tasks)]);
             return Ok(0);
         }
         ChannelCmd::Claim {
@@ -1947,66 +2083,38 @@ async fn channel_cmd(
         print_json(&v);
         return Ok(0);
     }
-    let out: LeadOut = serde_json::from_value(v).map_err(internal)?;
-    match (&out.lead, op) {
-        (_, "release") => println!("you no longer lead {}", out.channel),
-        (Some(l), _) => println!("{}", lead_line(l, out.now)),
-        (None, _) => println!("nobody leads {}", out.channel),
+    let o: LeadOut = serde_json::from_value(v).map_err(internal)?;
+    match (&o.lead, op) {
+        (_, "release") => {
+            out::headline(out::Mark::Ok, &format!("you no longer lead {}", o.channel))
+        }
+        (Some(l), _) => out::headline(
+            out::Mark::Ok,
+            &format!("{} leads {} for {}", l.holder, o.channel, left(l, o.now)),
+        ),
+        (None, _) => out::headline(out::Mark::Stopped, &format!("nobody leads {}", o.channel)),
     }
     Ok(0)
 }
 
-fn fmt_time(ms: i64) -> String {
-    let secs = ms.div_euclid(1000);
-    let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
-    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    format!(
-        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{:03}Z",
-        rem / 3600,
-        rem % 3600 / 60,
-        rem % 60,
-        ms.rem_euclid(1000)
-    )
-}
-
-fn print_message(m: &MessageOut, in_thread: bool) {
-    let m2 = &m.message;
-    let labels: Vec<String> = m2.labels.iter().map(|(k, v)| format!("{k}={v}")).collect();
+/// One message of a task's thread: who and when, then the text.
+fn print_message(m: &MessageOut) {
+    let m = &m.message;
+    let indent = if m.parent.is_some() { "    " } else { "  " };
+    let labels: Vec<String> = m.labels.iter().map(|(k, v)| format!("{k}={v}")).collect();
     let labels = if labels.is_empty() {
         String::new()
     } else {
-        format!(" [{}]", labels.join(" "))
+        format!("  [{}]", labels.join(" "))
     };
-    let indent = if m2.parent.is_some() { "  " } else { "" };
-    // In a channel listing, a reply says which thread it belongs to.
-    let thread = if m2.parent.is_some() && !in_thread {
-        format!(" (reply in {})", m2.thread_id)
-    } else {
-        String::new()
-    };
-    let indent = if in_thread { indent } else { "" };
-    println!(
-        "{indent}{} {} {} in {}{thread}{labels}",
-        m2.id,
-        fmt_time(m2.at),
-        m2.actor,
-        m2.channel
-    );
-    for line in m2.text.lines() {
+    println!("{indent}{}  {}{labels}", out::stamp(m.at), m.actor);
+    for line in m.text.lines() {
         println!("{indent}  {line}");
     }
-    if let Some(d) = &m2.data {
+    if let Some(d) = &m.data {
         println!("{indent}  data: {d}");
     }
+    println!();
 }
 
 /// `cork task create <channel> --file plan.json`: one commit for the whole
@@ -2043,83 +2151,104 @@ async fn create_plan(
     if json {
         print_json(&v);
     } else {
-        let out: PlanOut = serde_json::from_value(v).map_err(internal)?;
-        for t in out.tasks {
-            println!(
-                "{}\t{}\t{}",
-                t.key,
-                t.task.task.id,
-                t.task.task.state.as_str()
-            );
-        }
+        let plan: PlanOut = serde_json::from_value(v).map_err(internal)?;
+        out::headline(
+            out::Mark::Ok,
+            &format!(
+                "posted {} to {}",
+                out::plural(plan.tasks.len(), "task"),
+                plan.tasks
+                    .first()
+                    .map_or("", |t| t.task.task.channel.as_str())
+            ),
+        );
+        println!();
+        let rows: Vec<Vec<String>> = plan
+            .tasks
+            .iter()
+            .map(|t| {
+                vec![
+                    t.key.clone(),
+                    t.task.task.id.clone(),
+                    t.task.task.state.as_str().to_string(),
+                ]
+            })
+            .collect();
+        out::table(&["STEP", "TASK", "STATE"], &rows);
     }
     Ok(0)
 }
 
 fn print_task(t: &TaskOut) {
     let k = &t.task;
-    println!(
-        "{} {} in {} (owner {})",
-        k.id,
-        k.state.as_str(),
-        k.channel,
-        k.owner
+    let state = if t.stuck {
+        "waiting (stuck)"
+    } else {
+        k.state.as_str()
+    };
+    out::headline(
+        out::state_mark(k.state.as_str()),
+        &format!("{}  {state}", out::short(&t.root.message.text, 60)),
     );
-    println!("  {}", t.root.message.text);
-    println!(
-        "  attempts {}/{}, lease {} ms",
-        k.attempts, k.max_attempts, k.lease_ms
-    );
+    println!();
+    let mut facts = vec![
+        ("Task", k.id.clone()),
+        ("Channel", k.channel.clone()),
+        ("Owner", k.owner.to_string()),
+        ("Attempts", format!("{} of {}", k.attempts, k.max_attempts)),
+    ];
     if let Some(c) = &k.claim {
-        println!(
-            "  held by {}, lease ends in {} ms",
-            c.holder,
-            c.expires_at - t.now
-        );
+        let left = ((c.expires_at - t.now).max(0) / 1000) as u64;
+        facts.push((
+            "Held by",
+            format!("{}, for {} more", c.holder, out::ago(left)),
+        ));
     }
+    let with_state = |id: &str, state: &str| format!("{id} ({state})");
     if !t.dependencies.is_empty() {
         let deps: Vec<String> = t
             .dependencies
             .iter()
             .map(|d| {
                 if d.head == d.task_id {
-                    format!("{} ({})", d.task_id, d.state.as_str())
+                    with_state(&d.task_id, d.state.as_str())
                 } else {
-                    format!("{} → {} ({})", d.task_id, d.head, d.state.as_str())
+                    format!("{} → {}", d.task_id, with_state(&d.head, d.state.as_str()))
                 }
             })
             .collect();
-        let stuck = if t.stuck { "  [stuck]" } else { "" };
-        println!("  Waiting on: {}{stuck}", deps.join(", "));
+        facts.push(("Waits for", deps.join(", ")));
     }
     if !t.dependents.is_empty() {
         let d: Vec<String> = t
             .dependents
             .iter()
-            .map(|d| format!("{} ({})", d.task_id, d.state.as_str()))
+            .map(|d| with_state(&d.task_id, d.state.as_str()))
             .collect();
-        println!("  Needed by: {}", d.join(", "));
+        facts.push(("Needed by", d.join(", ")));
     }
     if let Some(r) = &k.replaces {
-        println!("  Replaces: {r}");
+        facts.push(("Replaces", r.clone()));
     }
     if let Some(r) = &k.replaced_by {
-        println!("  Replaced by: {r}");
+        facts.push(("Replaced by", r.clone()));
     }
-    for (label, v) in [
-        ("result", &k.result),
-        ("reason", &k.reason),
-        (
-            "question",
-            if k.state == cork_core::TaskState::Blocked {
-                &k.question
-            } else {
-                &None
-            },
-        ),
-    ] {
-        if let Some(v) = v {
-            println!("  {label}: {v}");
+    if let Some(v) = &k.result {
+        facts.push(("Result", out::short(v, 100)));
+    }
+    if let Some(v) = &k.reason {
+        facts.push(("Reason", out::short(v, 100)));
+    }
+    if k.state == cork_core::TaskState::Blocked
+        && let Some(q) = &k.question
+    {
+        facts.push(("Question", out::short(q, 100)));
+    }
+    out::facts(&facts);
+    if t.root.message.text.lines().count() > 1 {
+        println!();
+        for line in t.root.message.text.lines() {
+            println!("  {line}");
         }
     }
 }
@@ -2130,20 +2259,15 @@ fn print_event(e: &EventOut, json: bool) {
         return;
     }
     let what = match e.data["text"].as_str() {
-        Some(t) => t.lines().next().unwrap_or("").to_string(),
-        None => {
-            let s = e.data.to_string();
-            if s.len() > 120 {
-                format!("{}…", &s[..s.floor_char_boundary(120)])
-            } else {
-                s
-            }
-        }
+        Some(t) => out::short(t, 100),
+        None => out::short(&e.data.to_string(), 100),
     };
     let ch = e.channel.as_deref().unwrap_or("");
     println!(
-        "{}\t{}\t{}\t{ch}\t{what}",
-        e.position, e.event_type, e.actor
+        "{}  {}  {}  {ch}  {what}",
+        out::clock(e.at),
+        e.event_type,
+        e.actor
     );
 }
 
@@ -2186,15 +2310,22 @@ async fn projects_list(home: &Path, client: &Client, json: bool) -> Result<i32, 
             .collect();
         print_json(&serde_json::json!({ "projects": list }));
     } else if names.is_empty() {
-        eprintln!("cork: no projects yet; start a team in a project's folder with `cork team up`");
+        out::headline(out::Mark::Stopped, "no projects yet");
+        println!();
+        out::facts(&[("Start one", "cork team up, in a project's folder".into())]);
     } else {
-        for n in &names {
-            match row(n) {
-                (Some(t), Some(f)) => println!("{n}\tteam {t}\t{}", f.display()),
-                (None, Some(f)) => println!("{n}\tno team running\t{}", f.display()),
-                _ => println!("{n}\tno team on this machine"),
-            }
-        }
+        let rows: Vec<Vec<String>> = names
+            .iter()
+            .map(|n| {
+                let (team, folder) = row(n);
+                vec![
+                    n.clone(),
+                    team.unwrap_or_default(),
+                    folder.map(|f| out::tilde(&f)).unwrap_or_default(),
+                ]
+            })
+            .collect();
+        out::table(&["PROJECT", "TEAM RUNNING", "FOLDER"], &rows);
     }
     Ok(0)
 }
@@ -2224,17 +2355,26 @@ async fn prune(
         }
         match projects::remove_copy(&c) {
             Ok(()) => removed.push(c.path.display().to_string()),
-            Err(e) => eprintln!("cork: could not remove {}: {e}", c.path.display()),
+            Err(e) => out::warn(
+                &format!("could not remove {}: {e}", out::tilde(&c.path)),
+                None,
+            ),
         }
     }
     if json {
         print_json(&serde_json::json!({ "removed": removed }));
     } else {
-        for r in &removed {
-            println!("removed {r}");
-        }
         if removed.is_empty() {
-            eprintln!("cork: nothing to prune");
+            out::headline(out::Mark::Stopped, "nothing to prune");
+        } else {
+            out::headline(
+                out::Mark::Ok,
+                &format!(
+                    "removed {} {}",
+                    removed.len(),
+                    if removed.len() == 1 { "copy" } else { "copies" }
+                ),
+            );
         }
     }
     Ok(0)

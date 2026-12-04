@@ -83,6 +83,16 @@ impl Env {
         serde_json::from_str(&self.ok(&a)).unwrap()
     }
 
+    /// Run `task create` (or any command answering with a task) and return
+    /// the new task's id, read from `--json` so the text can change freely.
+    pub fn post(&self, args: &[&str]) -> String {
+        let v = self.json(args);
+        v["task"]["id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("no task id in {v}"))
+            .to_string()
+    }
+
     pub fn spawn(&self, args: &[&str]) -> Child {
         self.cmd()
             .args(args)
@@ -192,4 +202,13 @@ pub fn wait_exit(c: &mut Child, within: Duration) -> i32 {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// Text with every run of spaces made one, so table rows can be matched
+/// without caring how wide the columns are.
+pub fn squeezed(text: &str) -> String {
+    text.lines()
+        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect::<Vec<_>>()
+        .join("\n")
 }

@@ -49,7 +49,7 @@ pub async fn escalate(
     {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("cork: {e}");
+            crate::out::error(&e.to_string());
             return Ok(3);
         }
     };
@@ -57,9 +57,8 @@ pub async fn escalate(
     // A live worker is never cut off, and finished work is never redone.
     let state = t.task.effective_state(t.now);
     if matches!(state, TaskState::Claimed | TaskState::Completed) {
-        eprintln!(
-            "cork: task {id} is {state}; escalate a task once nobody holds it and it did not complete"
-        );
+        crate::out::complain(crate::out::Mark::Fail, &format!("{id} is {state}"));
+        eprintln!("  Escalate a task once nobody holds it and it did not complete.");
         return Ok(3);
     }
     let key = escalation::idempotency_key(id);
@@ -92,17 +91,22 @@ pub async fn escalate(
             "replaced": true,
         }));
     } else {
-        println!("{new}");
-        eprintln!(
-            "cork: retry of {id} on tier {} (cheapest: {}){}",
-            plan.tier,
-            plan.models.first().map(String::as_str).unwrap_or("?"),
-            if canceled {
-                "; canceled the old task"
-            } else {
-                ""
-            }
+        crate::out::headline(
+            crate::out::Mark::Ok,
+            &format!("posted {new}, a retry of {id} one tier up"),
         );
+        println!();
+        let mut facts = vec![
+            ("Tier", plan.tier.to_string()),
+            (
+                "Cheapest",
+                plan.models.first().cloned().unwrap_or_else(|| "?".into()),
+            ),
+        ];
+        if canceled {
+            facts.push(("Old task", "canceled".into()));
+        }
+        crate::out::facts(&facts);
     }
     Ok(0)
 }

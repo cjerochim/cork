@@ -221,7 +221,7 @@ impl Batch {
 
     fn load(&self, tx: &mut dyn WriteTx, id: &str) -> Result<Task> {
         self.get_task(tx, id)?
-            .ok_or_else(|| BoardError::not_found(format!("task {id}")))
+            .ok_or_else(|| BoardError::not_found(format!("no task {id}")))
     }
 
     /// A [`deps::TaskLookup`] over this batch and its transaction.
@@ -892,7 +892,7 @@ impl<S: Store> Board<S> {
         self.write_idem(caller, idem, move |tx, b| {
             let m = tx
                 .get_message(&id)?
-                .ok_or_else(|| BoardError::not_found(format!("message {id}")))?;
+                .ok_or_else(|| BoardError::not_found(format!("no message {id}")))?;
             let root = if m.is_root() {
                 m
             } else {
@@ -1465,7 +1465,7 @@ impl<S: Store> Board<S> {
             .store
             .get_message(id, now)
             .await?
-            .ok_or_else(|| BoardError::not_found(format!("message {id}")))?;
+            .ok_or_else(|| BoardError::not_found(format!("no message {id}")))?;
         let root = self
             .root_out(&m.thread_id, now)
             .await?
@@ -1507,7 +1507,7 @@ impl<S: Store> Board<S> {
                 .store
                 .get_task(id)
                 .await?
-                .ok_or_else(|| BoardError::not_found(format!("task {id}")))?
+                .ok_or_else(|| BoardError::not_found(format!("no task {id}")))?
                 .task
                 .at(now),
             Some(pos) => {
@@ -1519,7 +1519,7 @@ impl<S: Store> Board<S> {
                     .collect();
                 if events.is_empty() {
                     return Err(BoardError::not_found(format!(
-                        "task {id} at position {pos}"
+                        "no task {id} at position {pos}"
                     )));
                 }
                 fold(&events)?
@@ -1528,7 +1528,7 @@ impl<S: Store> Board<S> {
         let root = self
             .root_out(id, now)
             .await?
-            .ok_or_else(|| BoardError::not_found(format!("task {id}")))?;
+            .ok_or_else(|| BoardError::not_found(format!("no task {id}")))?;
         let view = self.dependency_view(&task, now).await?;
         let stuck = deps::is_stuck(task.state, &view);
         let dependents = self.dependents_of(&task.id, now).await?;
@@ -1549,7 +1549,7 @@ impl<S: Store> Board<S> {
             .get_task(id)
             .await?
             .map(|t| t.task)
-            .ok_or_else(|| BoardError::not_found(format!("task {id}")))
+            .ok_or_else(|| BoardError::not_found(format!("no task {id}")))
     }
 
     /// The newest task in `id`'s replacement chain.
@@ -1631,7 +1631,7 @@ impl<S: Store> Board<S> {
     pub async fn history(&self, id: &str) -> Result<HistoryOut> {
         let events = self.history_events(id).await?;
         if events.is_empty() {
-            return Err(BoardError::not_found(format!("task {id}")));
+            return Err(BoardError::not_found(format!("no task {id}")));
         }
         Ok(HistoryOut {
             events: events.iter().map(event_out).collect(),

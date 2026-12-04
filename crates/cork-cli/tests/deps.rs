@@ -8,9 +8,9 @@ use common::*;
 #[test]
 fn after_show_list_and_dependency_results() {
     let e = Env::new();
-    let a = e.ok(&["task", "create", "jobs", "write the schema"]);
-    let x = e.ok(&["task", "create", "jobs", "flaky step"]);
-    let b = e.ok(&[
+    let a = e.post(&["task", "create", "jobs", "write the schema"]);
+    let x = e.post(&["task", "create", "jobs", "flaky step"]);
+    let b = e.post(&[
         "task",
         "create",
         "jobs",
@@ -37,15 +37,15 @@ fn after_show_list_and_dependency_results() {
     ]);
     e.expect(8, &["--as", "wx", "task", "run", &x, "--", "false"]);
     let shown = e.ok(&["task", "show", &b]);
-    assert!(shown.contains("Waiting on:"), "{shown}");
-    assert!(shown.contains("[stuck]"), "{shown}");
+    assert!(shown.contains("Waits for"), "{shown}");
+    assert!(shown.contains("(stuck)"), "{shown}");
     let stuck = e.json(&["task", "list", "--stuck"]);
     assert_eq!(stuck["tasks"][0]["id"], b.as_str());
     let on = e.json(&["task", "list", "--waiting-on", &a]);
     assert_eq!(on["tasks"][0]["id"], b.as_str());
 
     // A retry takes x's place; b is no longer stuck and readies when it completes.
-    let x2 = e.ok(&[
+    let x2 = e.post(&[
         "task",
         "create",
         "jobs",
@@ -54,8 +54,13 @@ fn after_show_list_and_dependency_results() {
         &x,
     ]);
     let shown = e.ok(&["task", "show", &x]);
-    assert!(shown.contains(&format!("Replaced by: {x2}")), "{shown}");
-    assert!(!e.ok(&["task", "show", &b]).contains("[stuck]"));
+    assert!(
+        shown
+            .lines()
+            .any(|l| l.contains("Replaced by") && l.contains(&x2)),
+        "{shown}"
+    );
+    assert!(!e.ok(&["task", "show", &b]).contains("(stuck)"));
     e.ok(&["--as", "wx", "task", "run", &x2, "--", "true"]);
     assert_eq!(e.state(&b), "ready");
 
@@ -75,7 +80,7 @@ fn after_show_list_and_dependency_results() {
 #[test]
 fn plan_files() {
     let e = Env::new();
-    let existing = e.ok(&["task", "create", "jobs", "already there"]);
+    let existing = e.post(&["task", "create", "jobs", "already there"]);
     let plan = e.home().join("plan.json");
     std::fs::write(
         &plan,
@@ -103,7 +108,7 @@ fn plan_files() {
     assert_eq!(tasks[0]["task"]["state"], "ready");
     assert_eq!(tasks[1]["task"]["state"], "waiting");
     let text = e.ok(&["task", "list", "--state", "waiting"]);
-    assert_eq!(text.lines().count(), 2, "{text}");
+    assert_eq!(text.lines().count(), 3, "a header and two tasks: {text}");
     // A cycle is refused and writes nothing.
     std::fs::write(
         &plan,

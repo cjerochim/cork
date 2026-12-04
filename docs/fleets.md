@@ -166,7 +166,7 @@ cork team list                    # the teams you can use, the file each comes f
 
 - **The project** is the nearest folder up from where you are with a `cork.toml`, or where a team was started; else the top of the git repo you are in; else this folder. Its name is the folder's (lowercase, `[a-z0-9_-]`), or `name =` in `cork.toml`.
 - **Edits apply by themselves.** A running team watches its files. Change a count, add a pool or change a model, and it applies the change as `reload` would: new workers start at once, and workers taken away finish their current task first.
-- **`scale` is a quick override.** It lasts until the team stops or that pool's lines change. `status` shows "file says 2, scaled by hand".
+- **`scale` is a quick override.** It lasts until the team stops or that pool's lines change. `status` shows "scaled to 4 by hand (the file says 2)".
 - **One team per folder.** `cork team up` where the folder's team runs says so. `cork team up other` swaps: the old pools drain and the new ones start.
 - **From elsewhere**, the control commands take `--project NAME`. `cork team status` outside any project shows every team.
 - **Two folders with one name** on one machine are refused while the first one's team runs: set `name =` in the second folder's `cork.toml`.

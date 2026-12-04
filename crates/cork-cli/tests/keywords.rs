@@ -52,10 +52,10 @@ fn needs_checks_the_vocabulary_and_rewrites_aliases() {
     assert_eq!(o.status.code(), Some(2));
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(
-        err.contains("unknown keyword `typscript`; did you mean `typescript`?"),
+        err.contains("✗ unknown keyword `typscript`\n  Did you mean `typescript`?"),
         "{err}"
     );
-    let id = e.ok(&[
+    let id = e.post(&[
         "task", "create", "jobs", "x", "--needs", "ts,docs", "--needs", "tier-2",
     ]);
     let t = e.json(&["task", "show", &id]);
@@ -76,7 +76,7 @@ fn needs_without_a_catalog_is_a_usage_error() {
     assert!(String::from_utf8_lossy(&o.stderr).contains("no model catalog"));
     // --models names one explicitly.
     let m = fixture("models.toml");
-    e.ok(&[
+    e.post(&[
         "task",
         "create",
         "jobs",
@@ -91,13 +91,13 @@ fn needs_without_a_catalog_is_a_usage_error() {
 #[test]
 fn keywords_lists_who_covers_what() {
     let e = env_with_catalog(None);
-    let out = e.ok(&["team", "keywords"]);
-    assert!(out.contains("rust\topus, sonnet"), "{out}");
+    let out = squeezed(&e.ok(&["team", "keywords"]));
+    assert!(out.contains("\nrust opus, sonnet"), "{out}");
     assert!(
-        out.contains("typescript (also ts)\thaiku, opus, sonnet"),
+        out.contains("\ntypescript (ts) haiku, opus, sonnet"),
         "{out}"
     );
-    assert!(out.contains("tier-3\topus"), "{out}");
+    assert!(out.contains("\ntier-3 opus"), "{out}");
     let j = e.json(&["team", "keywords"]);
     assert!(j["keywords"].as_array().unwrap().len() >= 10);
 }
@@ -105,16 +105,16 @@ fn keywords_lists_who_covers_what() {
 #[test]
 fn match_before_the_task_exists() {
     let e = env_with_catalog(None);
-    let out = e.ok(&["team", "match", "--needs", "rust"]);
-    let lines: Vec<&str> = out.lines().collect();
-    assert_eq!(
-        lines,
-        vec![
-            "haiku: missing rust",
-            "sonnet: covers",
-            "opus: covers (costs 5x sonnet)",
-            "reviewer: missing rust",
-        ]
+    let out = squeezed(&e.ok(&["team", "match", "--needs", "rust"]));
+    assert!(
+        out.ends_with(
+            "MODEL VERDICT COSTS\n\
+             haiku missing rust\n\
+             sonnet covers\n\
+             opus covers 5x sonnet\n\
+             reviewer missing rust"
+        ),
+        "{out}"
     );
     // Nothing covers vision plus review.
     e.expect(3, &["team", "match", "--needs", "vision,review"]);
@@ -125,15 +125,15 @@ fn match_before_the_task_exists() {
 #[test]
 fn match_a_task_against_the_fleet() {
     let e = env_with_catalog(Some(WORKERS));
-    let id = e.ok(&["task", "create", "jobs/app", "port it", "--needs", "rust"]);
-    let out = e.ok(&["team", "match", &id]);
-    assert!(out.contains("pool fast (haiku): missing rust"), "{out}");
-    assert!(out.contains("pool strong (opus): covers"), "{out}");
+    let id = e.post(&["task", "create", "jobs/app", "port it", "--needs", "rust"]);
+    let out = squeezed(&e.ok(&["team", "match", &id]));
+    assert!(out.contains("\nfast haiku missing rust"), "{out}");
+    assert!(out.contains("\nstrong opus covers"), "{out}");
     assert!(
-        out.contains("fleet dev gives it to pool strong (opus), the cheapest that covers it"),
+        out.contains("dev gives it to strong (opus), the cheapest that covers it"),
         "{out}"
     );
-    let docs = e.ok(&[
+    let docs = e.post(&[
         "task",
         "create",
         "jobs/app",
@@ -145,7 +145,7 @@ fn match_a_task_against_the_fleet() {
     assert_eq!(j["choice"]["pool"], "fast");
     assert_eq!(j["ranked"], serde_json::json!(["fast", "strong"]));
     // A raw label outside the vocabulary: unmatched, never silently routed.
-    let raw = e.ok(&[
+    let raw = e.post(&[
         "task",
         "create",
         "jobs/app",
@@ -158,7 +158,7 @@ fn match_a_task_against_the_fleet() {
     assert!(j["choice"].is_null());
     assert_eq!(j["unknown"][0], "typscript");
     // A task in a channel no pool selects.
-    let f = e.ok(&[
+    let f = e.post(&[
         "task",
         "create",
         "features",
@@ -172,8 +172,8 @@ fn match_a_task_against_the_fleet() {
 #[test]
 fn wait_type_wakes_on_any_child_of_a_feature() {
     let e = Env::new();
-    let a = e.ok(&["task", "create", "jobs", "child a", "--label", "parent=F1"]);
-    let _other = e.ok(&["task", "create", "jobs", "unrelated"]);
+    let a = e.post(&["task", "create", "jobs", "child a", "--label", "parent=F1"]);
+    let _other = e.post(&["task", "create", "jobs", "unrelated"]);
     let mut w = e.spawn(&[
         "--json",
         "wait",

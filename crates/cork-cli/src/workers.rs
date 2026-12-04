@@ -120,37 +120,29 @@ pub fn keywords(l: &Loaded, json_out: bool) {
         crate::print_json(&json!({ "keywords": kws }));
         return;
     }
-    for (k, models) in &cov {
-        let aliases: Vec<&String> = c
-            .aliases
-            .iter()
-            .filter(|(_, t)| *t == k)
-            .map(|(a, _)| a)
-            .collect();
-        let aka = if aliases.is_empty() {
-            String::new()
-        } else {
-            format!(
-                " (also {})",
-                aliases
-                    .iter()
-                    .map(|a| a.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
-        };
-        let desc = c
-            .keywords
-            .get(k)
-            .map(|d| format!("  {d}"))
-            .unwrap_or_default();
-        let who = if models.is_empty() {
-            "no model".to_string()
-        } else {
-            models.join(", ")
-        };
-        println!("{k}{aka}\t{who}{desc}");
-    }
+    let rows: Vec<Vec<String>> = cov
+        .iter()
+        .map(|(k, models)| {
+            let aliases: Vec<&str> = c
+                .aliases
+                .iter()
+                .filter(|(_, t)| *t == k)
+                .map(|(a, _)| a.as_str())
+                .collect();
+            let name = if aliases.is_empty() {
+                k.clone()
+            } else {
+                format!("{k} ({})", aliases.join(", "))
+            };
+            let who = if models.is_empty() {
+                "no model".to_string()
+            } else {
+                models.join(", ")
+            };
+            vec![name, who, c.keywords.get(k).cloned().unwrap_or_default()]
+        })
+        .collect();
+    out::table(&["KEYWORD", "MODELS", "MEANS"], &rows);
 }
 
 /// `cork team match <task-id | --needs k1,k2 [--channel c]>`.
@@ -180,7 +172,7 @@ pub async fn matches(
                 Err(bad) => {
                     n.unknown = bad.iter().map(|e| e.word.clone()).collect();
                     for e in &bad {
-                        eprintln!("cork: {e}");
+                        out::warn(&e.to_string(), None);
                     }
                 }
             }
@@ -255,56 +247,67 @@ pub async fn matches(
             "choice": choice.map(|p| json!({"pool": p.name, "model": p.model.name})),
         }));
     } else {
-        if place {
-            let needs: Vec<&String> = facts.needs.keywords.iter().collect();
-            println!(
-                "task in {}, needs {}",
-                facts.channel,
-                if needs.is_empty() {
-                    "nothing".to_string()
-                } else {
-                    needs
-                        .iter()
-                        .map(|s| s.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                }
-            );
-        }
-        for (m, v) in &model_rows {
-            let mut line = format!("{}: {v}", m.name);
-            if v.covers()
-                && let (Some(base), Some(cost)) = (cheapest, m.cost)
-                && base.name != m.name
-                && let Some(bc) = base.cost
-            {
-                let x = cost / bc;
-                let x = if x.fract() == 0.0 {
-                    format!("{x:.0}")
-                } else {
-                    format!("{x:.1}")
-                };
-                line.push_str(&format!(" (costs {x}x {})", base.name));
-            }
-            println!("{line}");
-        }
-        if let Some(f) = &l.fleet {
-            for p in &pools {
-                println!(
-                    "pool {} ({}): {}{}",
-                    p.name,
-                    p.model.name,
-                    verdict(p, &facts, &person, place),
-                    note(p)
-                );
-            }
-            match choice {
-                Some(p) => println!(
-                    "fleet {} gives it to pool {} ({}), the cheapest that covers it",
+        let needs: Vec<&str> = facts.needs.keywords.iter().map(String::as_str).collect();
+        let needs = if needs.is_empty() {
+            "nothing".to_string()
+        } else {
+            needs.join(", ")
+        };
+        let head = match (&l.fleet, choice) {
+            (Some(f), Some(p)) => (
+                Mark::Ok,
+                format!(
+                    "{} gives it to {} ({}), the cheapest that covers it",
                     f.name, p.name, p.model.name
                 ),
-                None => println!("no pool in fleet {} covers it", f.name),
+            ),
+            (Some(f), None) => (Mark::Fail, format!("no pool in {} covers it", f.name)),
+            (None, _) if model_rows.iter().any(|(_, v)| v.covers()) => {
+                (Mark::Ok, "a model covers it".to_string())
             }
+            (None, _) => (Mark::Fail, "no model covers it".to_string()),
+        };
+        out::headline(head.0, &head.1);
+        println!();
+        let mut facts_out = vec![("Needs", needs)];
+        if place {
+            facts_out.insert(0, ("Channel", facts.channel.clone()));
+        }
+        out::facts(&facts_out);
+        println!();
+        let rows: Vec<Vec<String>> = model_rows
+            .iter()
+            .map(|(m, v)| {
+                let mut cost = String::new();
+                if v.covers()
+                    && let (Some(base), Some(c)) = (cheapest, m.cost)
+                    && base.name != m.name
+                    && let Some(bc) = base.cost
+                {
+                    let x = c / bc;
+                    cost = if x.fract() == 0.0 {
+                        format!("{x:.0}x {}", base.name)
+                    } else {
+                        format!("{x:.1}x {}", base.name)
+                    };
+                }
+                vec![m.name.clone(), v.to_string(), cost]
+            })
+            .collect();
+        out::table(&["MODEL", "VERDICT", "COSTS"], &rows);
+        if l.fleet.is_some() {
+            println!();
+            let rows: Vec<Vec<String>> = pools
+                .iter()
+                .map(|p| {
+                    vec![
+                        p.name.clone(),
+                        p.model.name.clone(),
+                        format!("{}{}", verdict(p, &facts, &person, place), note(p)),
+                    ]
+                })
+                .collect();
+            out::table(&["POOL", "MODEL", "VERDICT"], &rows);
         }
     }
     let any = if l.fleet.is_some() {

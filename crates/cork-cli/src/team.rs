@@ -54,23 +54,28 @@ pub fn migrate(home: &Path) {
     }
     let names = old
         .iter()
-        .map(|p| p.display().to_string())
+        .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
         .collect::<Vec<_>>()
         .join(" and ");
-    match join_old(&old) {
+    let where_ = out::tilde(&file);
+    let failed = match join_old(&old) {
         Ok(text) => match std::fs::write(&file, text) {
-            Ok(()) => eprintln!(
-                "cork: wrote {} from {names}. Cork reads only {} now; the old files are left in place, unused.",
-                file.display(),
-                file.display()
-            ),
-            Err(e) => eprintln!("cork: could not write {}: {e}", file.display()),
+            Ok(()) => {
+                out::complain(Mark::Ok, &format!("moved your settings into {where_}"));
+                eprintln!("  From {names}, which are left in place and no longer read.");
+                eprintln!();
+                return;
+            }
+            Err(e) => e.to_string(),
         },
-        Err(e) => eprintln!(
-            "cork: could not join {names} into {}: {e}. Write it by hand (`cork init` writes a starter).",
-            file.display()
-        ),
-    }
+        Err(e) => e,
+    };
+    out::complain(
+        Mark::Fail,
+        &format!("could not move {names} into {where_}: {failed}"),
+    );
+    eprintln!("  Write it by hand; `cork init` writes a starter.");
+    eprintln!();
 }
 
 /// The old home files as one `cork.toml`. Their text is kept, comments and
@@ -399,49 +404,62 @@ pub fn list(home: &Path, json_out: bool) -> Result<i32, ClientError> {
         return Ok(0);
     }
     if rows.is_empty() {
-        out::headline(
-            Mark::Warn,
-            &format!(
-                "no teams yet; `cork init` writes {}",
+        out::headline(Mark::Stopped, "no teams yet");
+        println!();
+        out::facts(&[(
+            "Start",
+            format!(
+                "cork init, which writes {}",
                 out::tilde(&home.join(HOME_FILE))
             ),
-        );
+        )]);
         return Ok(0);
     }
+    let usable = rows.iter().filter(|r| r["hidden"] != true).count();
+    let place = match &here {
+        Some(h) => format!("in {}", h.name),
+        None => "on this machine".to_string(),
+    };
+    out::headline(
+        Mark::Ok,
+        &format!("{} you can use {place}", out::plural(usable, "team")),
+    );
+    println!();
     let table: Vec<Vec<String>> = rows
         .iter()
         .map(|r| {
-            let mut notes = vec![];
-            if r["default"] == true {
-                notes.push("default".to_string());
-            }
-            if r["hidden"] == true {
-                notes.push("hidden by the one above".to_string());
-            }
             let running: Vec<String> = r["running"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .map(|x| x["project"].as_str().unwrap_or("").to_string())
                 .collect();
-            if !running.is_empty() {
-                notes.push(format!("running for {}", running.join(", ")));
-            }
+            let note = if r["hidden"] == true {
+                "hidden: the one above wins".to_string()
+            } else {
+                running.join(", ")
+            };
             vec![
                 r["team"].as_str().unwrap_or("").to_string(),
                 out::tilde(Path::new(r["file"].as_str().unwrap_or(""))),
-                notes.join("; "),
+                note,
             ]
         })
         .collect();
-    out::table(&["TEAM", "DEFINED IN", ""], &table);
+    out::table(&["TEAM", "DEFINED IN", "RUNNING FOR"], &table);
     println!();
-    out::facts(&[(
-        "Machine cap",
-        match teams.machine_cap {
-            Some(c) => format!("{c} workers across every team"),
-            None => "none".into(),
-        },
-    )]);
+    out::facts(&[
+        (
+            "Default",
+            teams.default.clone().unwrap_or_else(|| "none".into()),
+        ),
+        (
+            "Machine cap",
+            match teams.machine_cap {
+                Some(c) => format!("{c} workers across every team"),
+                None => "none".into(),
+            },
+        ),
+    ]);
     Ok(0)
 }
