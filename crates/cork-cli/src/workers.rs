@@ -13,24 +13,15 @@ fn usage(msg: impl Into<String>) -> ClientError {
     ClientError::new("usage", msg)
 }
 
-/// Where the fleet config is: `--config`, `CORK_WORKERS`, `./workers.toml`
-/// (or `.json`) in the current folder, or `<CORK_HOME>/workers.toml` (21.4).
-pub fn find_config(home: &Path, flag: Option<&Path>) -> Option<PathBuf> {
+/// A fleet file (16.2), only when named: `--config` or `CORK_WORKERS`.
+/// Teams replaced the files Cork used to find by itself (24.12).
+pub fn find_config(flag: Option<&Path>) -> Option<PathBuf> {
     if let Some(p) = flag {
         return Some(p.to_path_buf());
     }
-    if let Some(p) = std::env::var_os("CORK_WORKERS").filter(|p| !p.is_empty()) {
-        return Some(PathBuf::from(p));
-    }
-    find_here_or_home(home, &["workers.toml", "workers.json"])
-}
-
-/// The first of `names` in the current folder, else in `home`.
-fn find_here_or_home(home: &Path, names: &[&str]) -> Option<PathBuf> {
-    [Path::new("."), home]
-        .iter()
-        .flat_map(|d| names.iter().map(move |f| d.join(f)))
-        .find(|p| p.is_file())
+    std::env::var_os("CORK_WORKERS")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
 }
 
 /// The catalog and, when there is one, the fleet config that names it.
@@ -39,8 +30,10 @@ pub struct Loaded {
     pub fleet: Option<Fleet>,
 }
 
-/// Find the catalog: `--models`/`CORK_MODELS`, else the one the fleet
-/// config names, else `<CORK_HOME>/models.toml` (or `.json`).
+/// Find the catalog: `--models`/`CORK_MODELS`, else the one a named fleet
+/// file names, else the models the folder can see (24.4): its `cork.toml`,
+/// the files that includes, the home `teams.toml`, the home `models.toml`.
+/// Inside a project, its team is the fleet `match` asks about.
 pub fn load(
     home: &Path,
     models_flag: Option<&Path>,
@@ -51,24 +44,44 @@ pub fn load(
             .filter(|p| !p.is_empty())
             .map(PathBuf::from)
     });
-    let fleet = match find_config(home, config_flag) {
+    let fleet = match find_config(config_flag) {
         Some(p) => Some(Fleet::load(&p).map_err(usage)?),
         None => None,
     };
-    let catalog = match (&models, &fleet) {
-        (Some(m), _) => Catalog::load(m).map_err(usage)?,
-        (None, Some(f)) => f.catalog.clone(),
-        (None, None) => {
-            let p = find_here_or_home(home, &["models.toml", "models.json"]).ok_or_else(|| {
-                usage(format!(
-                    "no model catalog: pass --models FILE, set CORK_MODELS, run `cork init`, or write {}",
-                    home.join("models.toml").display()
-                ))
-            })?;
-            Catalog::load(&p).map_err(usage)?
-        }
-    };
-    Ok(Loaded { catalog, fleet })
+    if let Some(m) = &models {
+        return Ok(Loaded {
+            catalog: Catalog::load(m).map_err(usage)?,
+            fleet,
+        });
+    }
+    if let Some(f) = fleet {
+        return Ok(Loaded {
+            catalog: f.catalog.clone(),
+            fleet: Some(f),
+        });
+    }
+    crate::team::migrate(home);
+    let here = crate::projects::here(home)?;
+    let teams =
+        cork_fleet::Teams::load(home, here.as_ref().map(|h| h.root.as_path())).map_err(usage)?;
+    if teams.catalog.models.is_empty() {
+        return Err(usage(format!(
+            "no model catalog: pass --models FILE, set CORK_MODELS, run `cork init`, or write {}",
+            home.join("models.toml").display()
+        )));
+    }
+    let fleet = here.and_then(|h| {
+        let running = crate::projects::records(home)
+            .get(&h.name)
+            .filter(|r| r.running())
+            .and_then(|r| r.team.clone());
+        let name = teams.pick(running.as_deref()).ok()?;
+        teams.build(&name, &h.name).ok()
+    });
+    Ok(Loaded {
+        catalog: teams.catalog,
+        fleet,
+    })
 }
 
 /// Check `--needs` words against the vocabulary (16.6). Unknown words are
@@ -306,11 +319,8 @@ pub async fn matches(
 
 /// `cork workers up`: run the supervisor here, or in the background.
 pub async fn up(home: &Path, config: Option<&Path>, detach: bool) -> Result<i32, ClientError> {
-    let path = find_config(home, config).ok_or_else(|| {
-        usage(format!(
-            "no fleet config here: run `cork init`, pass --config FILE, set CORK_WORKERS, or write {}",
-            home.join("workers.toml").display()
-        ))
+    let path = find_config(config).ok_or_else(|| {
+        usage("no fleet file named: pass --config FILE, or start a team with `cork team up`")
     })?;
     let path =
         std::fs::canonicalize(&path).map_err(|e| usage(format!("{}: {e}", path.display())))?;
@@ -318,19 +328,6 @@ pub async fn up(home: &Path, config: Option<&Path>, detach: bool) -> Result<i32,
     // Say which file it is, so a stray local one is obvious (23.3).
     if !detach {
         eprintln!("cork workers: fleet {} from {}", fleet.name, path.display());
-    }
-    let central = home.join("workers.toml");
-    if config.is_none()
-        && std::env::var_os("CORK_WORKERS").is_none_or(|v| v.is_empty())
-        && central.is_file()
-        && std::fs::canonicalize(&central).ok().as_deref() != Some(path.as_path())
-    {
-        eprintln!(
-            "cork workers: warning: {} in this folder is used instead of {}; \
-             delete it to use the one fleet for every project",
-            path.display(),
-            central.display()
-        );
     }
     for w in fleet.old_skill_files() {
         eprintln!("cork workers: warning: {w}");
@@ -390,6 +387,7 @@ pub async fn up(home: &Path, config: Option<&Path>, detach: bool) -> Result<i32,
     }
     let conn = cork_client::home::Connect::from_env(Some(fleet.name.clone()));
     cork_fleet::supervisor::run(cork_fleet::supervisor::Options {
+        team: None,
         fleet,
         cork_exe: exe,
         conn,
@@ -399,65 +397,112 @@ pub async fn up(home: &Path, config: Option<&Path>, detach: bool) -> Result<i32,
     .map_err(|e| ClientError::new("internal", e))
 }
 
-/// Which fleet's socket to talk to: `--fleet`, else the config's name, else
-/// the only socket there is.
-fn pick_socket(
+/// The sockets of every running team and fleet on this machine.
+fn all_sockets(home: &Path) -> Vec<PathBuf> {
+    ["teams", "workers"]
+        .iter()
+        .flat_map(|d| {
+            std::fs::read_dir(home.join(d))
+                .map(|r| r.flatten().map(|e| e.path()).collect::<Vec<_>>())
+                .unwrap_or_default()
+        })
+        .filter(|p| p.extension().is_some_and(|e| e == "sock"))
+        .collect()
+}
+
+/// Which socket to talk to (24.5): `--fleet` (a fleet file's), `--project`,
+/// a named fleet file's, the team of the project you are in, else the only
+/// one running. `Ok(vec![..])` of several only for `status`.
+fn pick_sockets(
     home: &Path,
+    project: Option<&str>,
     fleet: Option<&str>,
     config: Option<&Path>,
-) -> Result<PathBuf, ClientError> {
+    status: bool,
+) -> Result<Vec<PathBuf>, ClientError> {
     if let Some(f) = fleet {
-        return Ok(cork_fleet::supervisor::socket_path(home, f));
+        return Ok(vec![cork_fleet::supervisor::socket_path(home, f)]);
     }
-    if let Some(p) = find_config(home, config) {
+    if let Some(p) = project {
+        return Ok(vec![cork_fleet::supervisor::team_socket_path(home, p)]);
+    }
+    if let Some(p) = find_config(config) {
         let f = Fleet::load(&p).map_err(usage)?;
-        return Ok(cork_fleet::supervisor::socket_path(home, &f.name));
+        return Ok(vec![cork_fleet::supervisor::socket_path(home, &f.name)]);
     }
-    let dir = home.join("workers");
-    let socks: Vec<PathBuf> = std::fs::read_dir(&dir)
-        .map(|r| {
-            r.flatten()
-                .map(|e| e.path())
-                .filter(|p| p.extension().is_some_and(|e| e == "sock"))
-                .collect()
-        })
-        .unwrap_or_default();
+    if let Some(h) = crate::projects::here(home)? {
+        let sock = cork_fleet::supervisor::team_socket_path(home, &h.name);
+        if sock.exists() || !status {
+            return Ok(vec![sock]);
+        }
+    }
+    let socks = all_sockets(home);
     match socks.as_slice() {
-        [one] => Ok(one.clone()),
+        [one] => Ok(vec![one.clone()]),
         [] => Err(usage(
-            "no fleet is running here; start one with `cork workers up`",
+            "no team is running here; start one in a project's folder with `cork team up`",
         )),
-        _ => Err(usage("more than one fleet is running; pass --fleet NAME")),
+        _ if status => Ok(socks),
+        _ => Err(usage(
+            "more than one team is running; run this in a project's folder, or pass --project NAME",
+        )),
     }
 }
 
 pub async fn control(
     home: &Path,
+    project: Option<&str>,
     fleet: Option<&str>,
     config: Option<&Path>,
     req: Value,
     json_out: bool,
 ) -> Result<i32, ClientError> {
-    let sock = pick_socket(home, fleet, config)?;
-    let v = cork_fleet::supervisor::call(&sock, &req)
-        .await
-        .map_err(|e| ClientError::new("transport", e))?;
+    let status = req["op"] == "status";
+    let socks = pick_sockets(home, project, fleet, config, status)?;
+    let many = socks.len() > 1;
+    let mut all = vec![];
+    for sock in &socks {
+        let v = match cork_fleet::supervisor::call(sock, &req).await {
+            Ok(v) => v,
+            Err(_) if many => continue, // a stale socket of a team that died
+            Err(e) => {
+                let name = sock.file_stem().unwrap_or_default().to_string_lossy();
+                let what = if sock.parent().is_some_and(|d| d.ends_with("teams")) {
+                    format!(
+                        "no team is running for {name}; start it with `cork team up` in its folder"
+                    )
+                } else {
+                    e
+                };
+                return Err(ClientError::new("transport", what));
+            }
+        };
+        if v["ok"] != true {
+            return Err(usage(v["error"].as_str().unwrap_or("the team refused")));
+        }
+        all.push(v);
+    }
     if json_out {
-        crate::print_json(&v);
-    } else if v["ok"] != true {
-        // Printed by the caller's error path.
-    } else if req["op"] == "status" {
-        print_status(&v);
-    } else if req["op"] == "metrics" {
-        print!("{}", v["text"].as_str().unwrap_or(""));
+        if many {
+            crate::print_json(&json!({ "ok": true, "teams": all }));
+        } else if let Some(v) = all.first() {
+            crate::print_json(v);
+        }
     } else {
-        println!("{}", v["message"].as_str().unwrap_or("ok"));
+        for (i, v) in all.iter().enumerate() {
+            if i > 0 {
+                println!();
+            }
+            if status {
+                print_status(v);
+            } else if req["op"] == "metrics" {
+                print!("{}", v["text"].as_str().unwrap_or(""));
+            } else {
+                println!("{}", v["message"].as_str().unwrap_or("ok"));
+            }
+        }
     }
-    if v["ok"] == true {
-        Ok(0)
-    } else {
-        Err(usage(v["error"].as_str().unwrap_or("the fleet refused")))
-    }
+    Ok(0)
 }
 
 fn print_status(v: &Value) {
@@ -465,12 +510,35 @@ fn print_status(v: &Value) {
         Some(s) => format!(", shutting down ({s})"),
         None => String::new(),
     };
-    println!(
-        "fleet {} as {}, up {} s{down}",
-        v["fleet"].as_str().unwrap_or(""),
-        v["person"].as_str().unwrap_or(""),
-        v["up_secs"]
-    );
+    match v["team"].as_object() {
+        Some(t) => {
+            println!(
+                "team {} for {} in {}, as {}, up {} s{down}",
+                t["name"].as_str().unwrap_or(""),
+                v["fleet"].as_str().unwrap_or(""),
+                t["folder"].as_str().unwrap_or(""),
+                v["person"].as_str().unwrap_or(""),
+                v["up_secs"]
+            );
+            if let Some(cap) = t["machine_cap"].as_u64() {
+                let waiting = t["waiting"].as_u64().unwrap_or(0);
+                let mut line = format!(
+                    "machine cap {cap}: {} slots in use",
+                    t["slots_in_use"].as_u64().unwrap_or(0)
+                );
+                if waiting > 0 {
+                    line.push_str(&format!("; {waiting} tasks waiting for a slot"));
+                }
+                println!("{line}");
+            }
+        }
+        None => println!(
+            "fleet {} as {}, up {} s{down}",
+            v["fleet"].as_str().unwrap_or(""),
+            v["person"].as_str().unwrap_or(""),
+            v["up_secs"]
+        ),
+    }
     for p in v["pools"].as_array().into_iter().flatten() {
         let mut flags = vec![];
         if p["paused"] == true {
@@ -484,6 +552,9 @@ fn print_status(v: &Value) {
         }
         if p["autoscale"] == true {
             flags.push("autoscale".into());
+        }
+        if v["team"].is_object() && p["file_count"] != p["target"] && p["removed"] != true {
+            flags.push(format!("file says {}, scaled by hand", p["file_count"]));
         }
         let flags = if flags.is_empty() {
             String::new()

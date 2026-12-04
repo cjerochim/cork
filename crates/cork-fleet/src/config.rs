@@ -1,5 +1,7 @@
 //! The fleet on one machine, `workers.toml` (HANDOFF 16.2): which pools run
-//! here, on which model, how many, and over which channels.
+//! here, on which model, how many, and over which channels. A team (24) is
+//! the same thing with a name, built for one project: its pools' selects
+//! are read inside the project, and it works in the project's folder.
 
 use crate::catalog::{Catalog, Model, check_name, check_usage, is_json, tier_keywords};
 use cork_core::channel::ChannelSelector;
@@ -31,7 +33,7 @@ struct RawFleet {
 #[serde(deny_unknown_fields)]
 struct RawPool {
     model: String,
-    select: RawSelect,
+    select: Option<RawSelect>,
     count: Option<usize>,
     min: Option<usize>,
     max: Option<usize>,
@@ -60,6 +62,20 @@ enum RawSelect {
 
 /// The channel only the lead pool may take (HANDOFF 17.1, 19.6).
 pub const LEAD_CHANNEL: &str = "features";
+
+/// `[team.<name>]` (HANDOFF 24.3): a named set of pools, the same pools a
+/// fleet file has.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawTeam {
+    max_workers: Option<usize>,
+    metrics_port: Option<u16>,
+    #[serde(default)]
+    pool: BTreeMap<String, RawPool>,
+}
+
+/// A team pool's `select` when it names none (24.3).
+pub const DEFAULT_TEAM_SELECT: &str = "work/";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -128,7 +144,10 @@ impl Pool {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Fleet {
+    /// The fleet's name; for a team, its project's name (24.10).
     pub name: String,
+    /// The team this fleet was built from, if it is a team (24).
+    pub team: Option<String>,
     pub max_workers: usize,
     /// Serve the supervisor's `/metrics` on this loopback port (18.4).
     pub metrics_port: Option<u16>,
@@ -178,6 +197,44 @@ impl Fleet {
             .collect()
     }
 
+    /// Build the team `team` for `project` from its `[team.<name>]` table
+    /// (24.3). Its pools' selects are read inside the project: `work/` is
+    /// `<project>/work/`. `source` is the file the team came from.
+    pub fn team(
+        project: &str,
+        team: &str,
+        table: toml::Table,
+        catalog: Catalog,
+        source: &Path,
+        models_path: PathBuf,
+    ) -> Result<Self, String> {
+        check_name("team", team)?;
+        let raw: RawTeam = toml::Value::Table(table)
+            .try_into()
+            .map_err(|e| format!("team `{team}` in {}: {e}", source.display()))?;
+        let raw = RawFleetFile {
+            fleet: RawFleet {
+                name: project.to_string(),
+                models: String::new(),
+                max_workers: raw.max_workers,
+                metrics_port: raw.metrics_port,
+            },
+            pool: raw.pool,
+        };
+        let dir = source.parent().unwrap_or(Path::new("."));
+        let mut f = Self::build_in(
+            raw,
+            catalog,
+            dir,
+            models_path,
+            source.to_path_buf(),
+            Some(project),
+        )
+        .map_err(|e| format!("team `{team}` in {}: {e}", source.display()))?;
+        f.team = Some(team.to_string());
+        Ok(f)
+    }
+
     /// Build from strings, for tests: `models` is TOML.
     pub fn parse(workers_toml: &str, models_toml: &str) -> Result<Self, String> {
         let raw: RawFleetFile = toml::from_str(workers_toml).map_err(|e| e.to_string())?;
@@ -198,26 +255,51 @@ impl Fleet {
         models_path: PathBuf,
         config_path: PathBuf,
     ) -> Result<Self, String> {
-        check_name("fleet", &raw.fleet.name)?;
+        Self::build_in(raw, catalog, dir, models_path, config_path, None)
+    }
+
+    fn build_in(
+        raw: RawFleetFile,
+        catalog: Catalog,
+        dir: &Path,
+        models_path: PathBuf,
+        config_path: PathBuf,
+        project: Option<&str>,
+    ) -> Result<Self, String> {
+        check_name(
+            if project.is_some() {
+                "project"
+            } else {
+                "fleet"
+            },
+            &raw.fleet.name,
+        )?;
         let max_workers = raw.fleet.max_workers.unwrap_or(DEFAULT_MAX_WORKERS);
         if max_workers == 0 {
-            return Err("fleet.max_workers must be at least 1".into());
+            return Err(if project.is_some() {
+                "max_workers must be at least 1"
+            } else {
+                "fleet.max_workers must be at least 1"
+            }
+            .into());
         }
         let mut pools = BTreeMap::new();
         let mut total = 0;
         for (name, p) in raw.pool {
             check_name("pool", &name)?;
-            let pool = build_pool(&name, p, &catalog, dir, max_workers)?;
+            let pool = build_pool(&name, p, &catalog, dir, max_workers, project)?;
             total += pool.count;
             pools.insert(name, pool);
         }
         if total > max_workers {
             return Err(format!(
-                "pool counts add up to {total}, over fleet.max_workers {max_workers}"
+                "pool counts add up to {total}, over {}max_workers {max_workers}",
+                if project.is_some() { "" } else { "fleet." }
             ));
         }
         Ok(Self {
             name: raw.fleet.name,
+            team: None,
             max_workers,
             metrics_port: raw.fleet.metrics_port,
             pools,
@@ -234,27 +316,64 @@ fn build_pool(
     catalog: &Catalog,
     dir: &Path,
     max_workers: usize,
+    project: Option<&str>,
 ) -> Result<Pool, String> {
     let model = catalog
         .models
         .get(&p.model)
         .ok_or_else(|| format!("pool `{name}`: no model `{}` in the catalog", p.model))?
         .clone();
-    let parts = match &p.select {
-        RawSelect::One(s) => vec![s.clone()],
-        RawSelect::Many(v) => v.clone(),
+    if project.is_some() && p.cwd.is_some() {
+        return Err(format!(
+            "pool `{name}`: a team's pools always work in the team's folder; drop `cwd`"
+        ));
+    }
+    let parts = match (&p.select, project) {
+        (Some(RawSelect::One(s)), _) => vec![s.clone()],
+        (Some(RawSelect::Many(v)), _) => v.clone(),
+        (None, Some(_)) => vec![DEFAULT_TEAM_SELECT.to_string()],
+        (None, None) => return Err(format!("pool `{name}`: missing field `select`")),
     };
     let select = ChannelSelector::parse_all(&parts)
         .map_err(|e| format!("pool `{name}`: select: {}", e.message))?;
+    // A team reads its selects inside its project (24.3): `work/` is
+    // `<project>/work/`, so it can never name another project's channels.
+    let select = match project {
+        None => select,
+        Some(pr) => {
+            let inside: Vec<String> = parts
+                .iter()
+                .map(|s| {
+                    let s = s.trim();
+                    match s.strip_prefix('!') {
+                        Some(rest) => format!("!{pr}/{}", rest.trim_start_matches('/')),
+                        None => format!("{pr}/{}", s.trim_start_matches('/')),
+                    }
+                })
+                .collect();
+            ChannelSelector::parse_all(&inside)
+                .map_err(|e| format!("pool `{name}`: select: {}", e.message))?
+        }
+    };
     // The lead stays alone on features, every project's included (19.6,
     // 23.6): only a pool that names `features/`, `*/features/` or
     // `<project>/features/` may match them. Any other pool must keep clear
-    // of them or exclude them.
+    // of them or exclude them. A team's pool is told in its own words,
+    // inside its project (24.3).
     let lead = select.includes().iter().any(|p| p.is_lead());
     if !lead && let Some(exclude) = select.reaches_lead() {
+        let inside = |s: &str| match project {
+            Some(pr) => s.replace(&format!("{pr}/"), ""),
+            None => s.to_string(),
+        };
+        let exclude = inside(&exclude);
         let channel = exclude.trim_start_matches('!');
+        let shown = match project {
+            Some(_) => parts.join(","),
+            None => select.to_string(),
+        };
         return Err(format!(
-            "pool `{name}`: select `{select}` can match {channel}, which only the lead pool takes; \
+            "pool `{name}`: select `{shown}` can match {channel}, which only the lead pool takes; \
              add \"{exclude}\" to its select, or name \"{channel}\" to make it the lead pool"
         ));
     }

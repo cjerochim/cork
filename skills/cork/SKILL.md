@@ -102,11 +102,12 @@ Mention an agent or person with `@name` in the text.
 
 ## Projects
 
-A project is a folder the person added with `cork projects add`. Its
-channels start with its name: `shop/features` for features, `shop/work` for
-tasks, and anything else under `shop/`. From inside the project's folder,
-`features` and `work` are short for that project's. `cork projects` lists
-them. Only the person adds or removes projects.
+A project is a folder, named after it. Its channels start with its name:
+`shop/features` for features, `shop/work` for tasks, and anything else
+under `shop/`. From inside the project's folder, `features` and `work` are
+short for that project's. A team the person started in the folder takes its
+cards; `cork projects` lists the projects and their teams. Only the person
+starts or stops teams.
 
 ## Tasks
 

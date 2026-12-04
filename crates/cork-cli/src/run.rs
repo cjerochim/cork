@@ -46,6 +46,8 @@ pub struct RunOpts {
     pub skill: Option<String>,
     /// Cork's home, where the projects and their copies are (23).
     pub home: std::path::PathBuf,
+    /// The team's project and folder, when a team runs this (24.7).
+    pub team_folder: Option<(String, std::path::PathBuf)>,
 }
 
 /// The exit codes of 8.6.
@@ -241,7 +243,11 @@ async fn run_one(
 
     // A project's task runs in its own copy of the project folder (23.7).
     // No folder to work in is a question for a person, so the task blocks.
-    let place = match crate::projects::project_for(&o.home, &task.channel) {
+    let given = o
+        .team_folder
+        .as_ref()
+        .map(|(p, f)| (p.as_str(), f.as_path()));
+    let place = match crate::projects::project_for(&o.home, &task.channel, given) {
         Ok(None) => None,
         Ok(Some((project, folder))) => {
             let (home, id) = (o.home.clone(), task.id.clone());

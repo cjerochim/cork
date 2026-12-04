@@ -246,18 +246,23 @@ test('a stopped fleet shows its pools as offline; the latest roster wins', () =>
   assert.equal(pools(paused)[0].state, 'paused');
 });
 
-// Projects (HANDOFF 23): the list from cork/projects, plus any channel
-// shaped like a project's. Choosing one filters every view.
-test('projects: from the roster and from channels, and they filter every view', () => {
+// Projects (HANDOFF 24): from team rosters and from any channel shaped
+// like a project's, each with its team. Choosing one filters every view.
+test('projects: from team rosters and channels, with their teams, and they filter every view', () => {
   pos = 0;
   const inChannel = (id, channel, extra = {}) => [
     { ...root(id, `Task ${id}`), data: { ...root(id, `Task ${id}`).data, channel } },
     { ...ev('TaskCreated', id, { channel, ...extra }), channel },
   ];
+  const team = (n, project, name, up, workers) => ({
+    position: ++pos, stream: `thread:R${n}`, type: 'MessagePosted', at: n, actor: 'chris',
+    data: { id: `R${n}`, thread_id: `R${n}`, channel: 'cork/fleet', text: 'roster',
+      labels: { 'fleet.roster': up ? 'up' : 'down' },
+      data: { fleet: project, project, team: name, up, pools: [{ name: 'w', model: 'dummy', workers }] } },
+  });
   const s = fold([
-    { position: ++pos, stream: 'thread:P1', type: 'MessagePosted', at: 1, actor: 'chris',
-      data: { id: 'P1', thread_id: 'P1', channel: 'cork/projects', text: 'projects: shop, idle',
-        labels: { 'projects.roster': 'list' }, data: { projects: ['shop', 'idle'] } } },
+    team(1, 'shop', 'mixed', true, ['shop-w-1', 'shop-w-2']),
+    team(2, 'idle', 'cheap', false, []),
     ...inChannel('A', 'shop/work'),
     ...inChannel('B', 'shop/notes'),
     ...inChannel('C', 'blog/features'),
@@ -267,18 +272,16 @@ test('projects: from the roster and from channels, and they filter every view', 
     { ...ev('TaskBlocked', 'C', { question: 'Which?' }), channel: 'blog/features' },
   ]);
   assert.deepEqual(projects(s), [
-    { name: 'blog', open: 1, blocked: 1 },
-    { name: 'idle', open: 0, blocked: 0 },
-    { name: 'shop', open: 2, blocked: 0 },
+    { name: 'blog', open: 1, blocked: 1, team: null, workers: 0 },
+    { name: 'idle', open: 0, blocked: 0, team: null, workers: 0 },
+    { name: 'shop', open: 2, blocked: 0, team: 'mixed', workers: 2 },
   ]);
   const ids = (view) => columns(s, { now: 5000, dayStart: 0, ...view }).flatMap((c) => c.cards.map((x) => x.id)).sort();
-  assert.deepEqual(ids({}), ['A', 'B', 'C', 'D', 'E']);
+assert.deepEqual(ids({}), ['A', 'B', 'C', 'D', 'E']);
   assert.deepEqual(ids({ project: 'shop' }), ['A', 'B']);
   assert.deepEqual(ids({ project: 'blog' }), ['C']);
   assert.deepEqual(list(s, { project: 'shop' }).flatMap((g) => g.rows.map((r) => r.id)).sort(), ['A', 'B']);
   assert.deepEqual(channels(s, 'shop'), ['shop/notes', 'shop/work']);
-  assert.equal(sentence(s, s.recent.find((e) => e.data?.channel === 'cork/projects') || {
-    type: 'MessagePosted', actor: 'chris', stream: 'thread:P1',
-    data: { channel: 'cork/projects', labels: { 'projects.roster': 'list' }, data: { projects: ['shop', 'idle'] } },
-  }).text, 'set the projects: shop, idle');
+  assert.equal(sentence(s, s.recent.find((e) => e.data?.channel === 'cork/fleet')).text.startsWith('is up'), true);
+  assert.equal(sentence(s, s.recent.find((e) => e.data?.channel === 'cork/fleet')).who, 'team mixed for shop');
 });

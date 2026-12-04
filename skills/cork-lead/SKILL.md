@@ -42,13 +42,13 @@ children, each doable alone from its text:
 
 ```bash
 cork reply "$F" "Plan: 1) schema change 2) importer streams 3) docs"
-cork workers match --needs typescript             # who could take it, and what it costs
+cork team match --needs typescript             # who could take it, and what it costs
 cork --idempotency-key "$F-1" tasks create "$W" "<full task text>" \
   --needs typescript --label parent="$F"
 ```
 
 - **Keywords:** ask only for what the task truly needs, so cheap models get
-  the work they can do. `cork workers keywords` lists the vocabulary. An
+  the work they can do. `cork team keywords` lists the vocabulary. An
   unknown keyword is refused with a suggestion: fix it, never drop it.
 - **Keys:** `<feature>-<n>`, numbered in plan order. Reuse them on resume.
 - **Order:** declare it, and let the board run it. Write the children as one
@@ -115,7 +115,7 @@ Escalate when a child:
 Go one tier at a time:
 
 ```bash
-cork workers match --needs typescript,large-context,tier-2   # check first
+cork team match --needs typescript,large-context,tier-2   # check first
 cork --json tasks escalate <id> --needs large-context        # add what it was missing
 ```
 

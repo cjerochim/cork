@@ -7,8 +7,7 @@ export function empty() {
     head: 0,
     tasks: new Map(), // id -> task
     workers: new Map(), // profile -> { profile, pool, model, seen_at }
-    fleets: new Map(), // fleet name -> { up, at, pools: [{ name, model, workers, paused }] }
-    projects: [], // project names, from the latest post to cork/projects (23)
+    fleets: new Map(), // fleet name -> { up, at, project, team, pools: [{ name, model, workers, paused }] }
     titles: new Map(), // thread id -> first line of its root message
     recent: [], // the last few events, newest last, for the event strip
   };
@@ -207,11 +206,6 @@ function message(s, e) {
     roster(s, m.data, e.at);
     return;
   }
-  // `cork projects add` and `remove` post the names; the latest list wins.
-  if ((m.labels || labels(e))['projects.roster'] && Array.isArray(m.data?.projects)) {
-    s.projects = m.data.projects.map(String);
-    return;
-  }
   // The root message of a task's thread is its title.
   if (m.id && m.id === tid) {
     s.titles.set(tid, firstLine(m.text));
@@ -241,7 +235,8 @@ function roster(s, r, at) {
   const pools = (r.pools || []).map((p) => ({
     name: String(p.name), model: p.model || null, workers: (p.workers || []).map(String), paused: !!p.paused,
   }));
-  s.fleets.set(r.fleet, { up: r.up === true, at, pools });
+  // A team's roster names its project and team (HANDOFF 24.10).
+  s.fleets.set(r.fleet, { up: r.up === true, at, project: r.project || null, team: r.team || null, pools });
   if (r.up !== true) return;
   for (const p of pools) {
     for (const profile of p.workers) {

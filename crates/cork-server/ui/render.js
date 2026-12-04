@@ -207,12 +207,14 @@ function pools(m) {
 }
 
 function projects(m) {
-  if (!m.projects.length) return '<div class="row muted">No projects yet. Run <code>cork projects add</code> in a folder</div>';
+  if (!m.projects.length) return '<div class="row muted">No projects yet. Run <code>cork team up</code> in a project\'s folder</div>';
   return m.projects
     .map((p) => {
       const on = m.ui.project === p.name ? ' on' : '';
-      const end = p.blocked ? `<span class="need">${p.blocked} need you</span>` : p.open ? `${p.open} open` : '';
-      return `<button class="row${on}" data-act="project" data-project="${h(p.name)}" aria-pressed="${!!on}"><span class="sw ${m.colour(p.name)}"></span>${h(p.name)}<span class="end">${end}</span></button>`;
+      const count = p.blocked ? `<span class="need">${p.blocked} need you</span>` : p.open ? `${p.open} open` : '';
+      const team = p.team ? `${h(p.team)}, ${p.workers} ${p.workers === 1 ? 'worker' : 'workers'}` : 'no team running';
+      const tip = p.team ? `Team ${h(p.team)} is working on ${h(p.name)}` : `Start a team in ${h(p.name)}'s folder with cork team up`;
+      return `<button class="row${on}" data-act="project" data-project="${h(p.name)}" aria-pressed="${!!on}" title="${tip}"><span class="sw ${m.colour(p.name)}"></span>${h(p.name)}<span class="end">${count}${count ? ' · ' : ''}<span class="team${p.team ? '' : ' off'}">${team}</span></span></button>`;
     })
     .join('');
 }

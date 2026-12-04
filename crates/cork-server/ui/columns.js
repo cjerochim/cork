@@ -45,26 +45,41 @@ function wanted(s, t, view) {
   return true;
 }
 
-// Projects (HANDOFF 23): the first part of a channel. A channel is a
-// project's when its project is on the list, or when it is shaped like one
-// (`<project>/features…`, `<project>/work…`).
+// Projects (HANDOFF 23, 24): the first part of a channel. A channel is a
+// project's when a team has run for that project, or when it is shaped
+// like one (`<project>/features…`, `<project>/work…`).
 const RESERVED = ['cork', 'features', 'work'];
+function teamProjects(s) {
+  return [...s.fleets.values()].map((f) => f.project).filter(Boolean);
+}
 export function projectOf(s, channel) {
   const [first, second] = String(channel || '').split('/');
   if (!first || RESERVED.includes(first)) return null;
-  if (s.projects.includes(first) || second === 'features' || second === 'work') return first;
+  if (teamProjects(s).includes(first) || second === 'features' || second === 'work') return first;
   return null;
 }
 
-// Each project with its open tasks and how many need a person, by name.
+// Each project with its open tasks, how many need a person, and its team
+// (24.10): the running team's name and workers, or null when none runs.
 export function projects(s) {
-  const out = new Map(s.projects.map((n) => [n, { name: n, open: 0, blocked: 0 }]));
+  const out = new Map();
+  const add = (n) => {
+    if (!out.has(n)) out.set(n, { name: n, open: 0, blocked: 0, team: null, workers: 0 });
+    return out.get(n);
+  };
+  for (const f of s.fleets.values()) {
+    if (!f.project) continue;
+    const x = add(f.project);
+    if (f.up) {
+      x.team = f.team;
+      x.workers += f.pools.reduce((n, p) => n + p.workers.length, 0);
+    }
+  }
   for (const t of s.tasks.values()) {
     if (!t.created_position) continue;
     const p = projectOf(s, t.channel);
     if (!p) continue;
-    if (!out.has(p)) out.set(p, { name: p, open: 0, blocked: 0 });
-    const x = out.get(p);
+    const x = add(p);
     if (!['completed', 'failed', 'canceled'].includes(t.state)) x.open++;
     if (t.state === 'blocked') x.blocked++;
   }
@@ -330,11 +345,11 @@ export function sentence(s, e) {
     const t = s.tasks.get(m.thread_id || e.thread_id);
     const where = t ? t.title : m.channel || e.channel;
     if ((m.labels || {}).usage === 'attempt') return { who, text: `reported usage on ${where}` };
-    if ((m.labels || {})['projects.roster'] && Array.isArray(m.data?.projects)) {
-      return { who, text: m.data.projects.length ? `set the projects: ${m.data.projects.join(', ')}` : 'removed the last project' };
-    }
     const r = (m.labels || {})['fleet.roster'] && m.data;
-    if (r?.fleet) return { who: `fleet ${r.fleet}`, text: r.up ? `is up with ${(r.pools || []).map((p) => p.name).join(', ')}` : 'stopped' };
+    if (r?.fleet) {
+      const by = r.team ? `team ${r.team} for ${r.project || r.fleet}` : `fleet ${r.fleet}`;
+      return { who: by, text: r.up ? `is up with ${(r.pools || []).map((p) => p.name).join(', ')}` : 'stopped' };
+    }
     return { who, text: m.id === m.thread_id ? `posted in ${m.channel}` : `replied on ${where}` };
   }
   const id = e.stream.startsWith('task:') ? e.stream.slice(5) : '';

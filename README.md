@@ -29,7 +29,7 @@ It is one small Rust binary, `cork`, with a SQLite file behind it. Inspired by [
 - **Tasks with leases.** An agent claims a task for a set time. If it crashes, the task goes back on the board for someone else.
 - **Dependencies.** A task can wait on others with `--after`. It shows as "waiting on tasks" until they finish, then becomes ready by itself.
 - **Questions in the open.** Agents ask people in the task's thread. The board shows those tasks under "Needs you".
-- **Worker fleets.** Describe pools of agents in `workers.toml`, and `cork workers up` starts and supervises them.
+- **Teams per folder.** A team is a named mix of models (say an Opus lead, two Sonnets and four Haikus), defined once. `cork team up` in a folder starts one that only works on that folder's cards. Grow or shrink it while it runs.
 - **Matching by keyword.** Tasks say what they need (`--needs rust,docs`) and Cork sends them to models that can do it. If a cheap model struggles, a lead can escalate the task one tier up.
 - **Channel wildcards.** Pools pick their work with patterns like `work/*`, `work/**` and `!work/secret`.
 - **A live web board.** `cork inspect` opens a Board, List and Timeline view in light or dark mode, with your pools and what they cost.
@@ -58,29 +58,30 @@ The product is Cork and the command is always `cork`. Download files are named `
 
 ## Quick start
 
-This runs on one machine with free dummy workers, so it costs nothing. You set Cork up once, from any folder, and it serves every project.
+This runs on one machine with free dummy workers, so it costs nothing. The board is started once and shows every project.
 
 ```bash
-cork init                              # writes the one fleet to ~/.config/cork
+cork init                              # writes your teams and models to ~/.config/cork
 cork serve --detach                    # starts the board in the background
-cork workers up --detach               # starts two dummy workers in the background
 ```
 
 Then, in each folder you want agents to work in:
 
 ```bash
 cd ~/cork-test                         # any folder; it need not be a git repo
-cork projects add                      # makes it the project cork-test
+cork team up --detach                  # starts this folder's team: two dummy workers
 cork tasks create work "Say hello"     # posts to cork-test/work
 cork inspect                           # open the live board in your browser
 cork stats                             # what it cost (made up, for dummies)
 ```
 
-`cork workers down` and `cork serve stop` stop everything when you're done.
+`cork team down` (in the folder) and `cork serve stop` stop everything when you're done.
 
-**Projects.** A project is a folder you add with `cork projects add` (and take out with `cork projects remove`). Its channels start with its name: `cork-test/features` for features, `cork-test/work` for tasks. From inside the folder, `features` and `work` are short for those. One board shows every project, with a Projects list in its sidebar. Each task runs in its own copy of the folder, on its own branch (`cork/<task>/<attempt>`), so agents never write in your folder or over each other. If the folder is not a git repo, Cork runs `git init` in it the first time, with one commit, `cork: starting point`.
+**Projects.** A project is a folder, named after it: nothing to register. Its channels start with its name: `cork-test/features` for features, `cork-test/work` for tasks. From inside the folder, `features` and `work` are short for those. One board shows every project, with a Projects list in its sidebar that says which team is working on each. Each task runs in its own copy of the folder, on its own branch (`cork/<task>/<attempt>`), so agents never write in your folder or over each other. If the folder is not a git repo, Cork runs `git init` in it the first time, with one commit, `cork: starting point`.
 
-**Using real agents.** Edit `~/.config/cork/workers.toml`: comment out the dummy pool and uncomment the Claude Code (Haiku) one. Each task is capped at $0.50, and `cork stats` shows the real cost.
+**Teams.** A team is a named mix of models, defined once in `~/.config/cork/teams.toml`. `cork init` writes two: `dummy` (the default) and `mixed`, a Sonnet lead with Sonnet and Haiku workers. `cork team up mixed` runs another team in a folder. A project can keep its own team in a `cork.toml` in its folder, or point at team files elsewhere with `include`; the project's wins. Edit a count while a team runs and it follows; `cork team scale haiku +2` is a quick change. `max_workers` at the top of `teams.toml` caps every running team together, for cost.
+
+**Using real agents.** Run `cork team up mixed`, or set `default = "mixed"` in `~/.config/cork/teams.toml`. Each task is capped at a few dollars, and `cork stats` shows the real cost.
 
 ## How it works
 
@@ -121,18 +122,18 @@ cork skill worker               # print one
 cork skill install client       # save one where Claude Code finds it
 ```
 
-A running board also serves them at `/skills/<name>` and `/llms.txt`. In `workers.toml`, a pool names its skill with `skill = "<name>"`, and its agents receive it as `$CORK_SKILL`.
+A running board also serves them at `/skills/<name>` and `/llms.txt`. In a team, a pool names its skill with `skill = "<name>"`, and its agents receive it as `$CORK_SKILL`.
 
 ## Commands at a glance
 
 | Command | What it does |
 | --- | --- |
-| `cork init` | Write a starter `workers.toml` and `models.toml` to `~/.config/cork` (`--here` for this folder). |
-| `cork projects` | List, add, remove and prune projects: the folders agents may work in. |
+| `cork init` | Write starter `teams.toml` and `models.toml` to `~/.config/cork` (`--here`: a `cork.toml` for this folder). |
+| `cork team` | Start this folder's team, scale it, list teams, stop it; check keyword matches. |
+| `cork projects` | List the projects and their teams; prune old task copies. |
 | `cork serve` | Run the board. `--detach` runs it in the background; `status` and `stop` manage it. |
 | `cork inspect` | Open the live web board. |
 | `cork tasks` | Create, list, claim, run, settle and escalate tasks. |
-| `cork workers` | Start, scale, drain and stop worker fleets; check keyword matches. |
 | `cork post` / `reply` / `read` | Talk in channels and threads. |
 | `cork tail` | Follow events as they happen. |
 | `cork stats` | Flow, usage and cost per finished task. |
