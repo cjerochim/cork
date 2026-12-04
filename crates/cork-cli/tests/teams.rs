@@ -560,8 +560,9 @@ keywords = ["general"]
 #[test]
 fn a_0_4_home_moves_to_one_cork_toml() {
     let e = Env::new();
-    let teams = "# my teams\ndefault = \"two\"\nmax_workers = 5\n\
-                 [team.two.pool.w]\nmodel = \"dummy\"\ncount = 2\n";
+    let teams = "# my teams: `cork tasks create`\ndefault = \"two\"\nmax_workers = 5\n\
+                 [team.two.pool.w]\nmodel = \"dummy\"\ncount = 2\n\
+                 [team.two.pool.lead]\nmodel = \"dummy\"\nselect = \"features/\"\n";
     std::fs::write(e.home().join("teams.toml"), teams).unwrap();
     std::fs::write(e.home().join("models.toml"), MODELS).unwrap();
     let t = tempfile::tempdir().unwrap();
@@ -571,6 +572,11 @@ fn a_0_4_home_moves_to_one_cork_toml() {
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(
         err.contains("✓ moved your settings into") && err.contains("cork.toml"),
+        "{err}"
+    );
+    // A lead pool is named once, as the file moves.
+    assert!(
+        err.contains("! team two has a lead pool, `lead`, taking features/"),
         "{err}"
     );
     let names = |o: &std::process::Output| -> Vec<String> {
@@ -583,7 +589,7 @@ fn a_0_4_home_moves_to_one_cork_toml() {
     let joined = std::fs::read_to_string(e.home().join("cork.toml")).unwrap();
     // The text is kept, comments and all.
     assert!(
-        joined.contains("# my teams") && joined.contains("[model.dummy]"),
+        joined.contains("# my teams: `cork task create`") && joined.contains("[model.dummy]"),
         "{joined}"
     );
     assert!(e.home().join("teams.toml").is_file());
@@ -594,8 +600,23 @@ fn a_0_4_home_moves_to_one_cork_toml() {
         format!("{teams}[team.old.pool.w]\nmodel = \"dummy\"\n"),
     )
     .unwrap();
+    // File times can be coarse: make the edit plainly later than the move.
+    std::fs::File::options()
+        .write(true)
+        .open(e.home().join("teams.toml"))
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() + Duration::from_secs(5))
+        .unwrap();
     let o = run_in(&e, &shop, &["team", "list"]);
-    assert!(!String::from_utf8_lossy(&o.stderr).contains("wrote"));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(!err.contains("moved your settings"), "{err}");
+    assert!(!err.contains("lead pool"), "{err}");
+    // An edit to the old file after the move is pointed out.
+    assert!(
+        err.contains("! teams.toml changed after your settings moved into cork.toml"),
+        "{err}"
+    );
+    assert!(!err.contains("models.toml changed"), "{err}");
     assert!(!names(&o).contains(&"old".to_string()), "{o:?}");
     // Nothing was written into the project's folder.
     assert_eq!(std::fs::read_dir(&shop).unwrap().count(), 0);
