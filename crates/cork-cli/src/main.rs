@@ -9,6 +9,7 @@ mod serve;
 mod stats;
 mod team;
 mod usage;
+mod watch;
 mod workers;
 
 use clap::{ArgAction, Args, Parser, Subcommand};
@@ -114,6 +115,11 @@ enum Cmd {
     },
     /// List channels.
     Channels,
+    /// Lead a channel: claim it, renew it, let it go, or see who leads (26.4).
+    Channel {
+        #[command(subcommand)]
+        cmd: ChannelCmd,
+    },
     /// Start a thread in a channel.
     Post {
         channel: String,
@@ -351,6 +357,13 @@ struct MsgArgs {
 
 #[derive(Subcommand)]
 enum TaskCmd {
+    /// Follow one task, through any retries, and exit when you are needed:
+    /// 0 done, 2 it needs a person, 1 it failed, 124 timeout.
+    Watch {
+        id: String,
+        #[command(flatten)]
+        w: WatchArgs,
+    },
     List {
         /// Channel patterns: `work`, `work/`, `'work/*/tests,docs/'`, `'**,!work/old/'`.
         /// Quote patterns with `*` so the shell leaves them alone.
@@ -541,6 +554,65 @@ fn parse_skill(s: &str) -> Result<String, String> {
     cork_core::skills::get(s)
         .map(|k| k.name.to_string())
         .ok_or_else(|| format!("no skill `{s}`; Cork has {}", cork_core::skills::names()))
+}
+
+#[derive(Subcommand)]
+enum ChannelCmd {
+    /// Lead this channel from now: the same claim a worker makes on a task.
+    /// Claiming one you lead renews it. A claim covers the channels under it.
+    Claim {
+        channel: String,
+        /// How long the claim lasts unless renewed.
+        #[arg(long, value_parser = parse_duration, default_value = "15m")]
+        lease: Duration,
+        /// Take over someone else's live lead. The board records it.
+        #[arg(long)]
+        take: bool,
+    },
+    /// Extend your claim on a channel you lead.
+    Renew {
+        channel: String,
+        #[arg(long, value_parser = parse_duration, default_value = "15m")]
+        lease: Duration,
+    },
+    /// Stop leading a channel. Fine if you do not lead it.
+    Release { channel: String },
+    /// Channels, with who leads each.
+    List,
+    /// Follow a channel and the channels under it, and exit when you are
+    /// needed: 0 all done, 2 a task needs a person, 1 a task failed, 124
+    /// timeout. Keeps your lead claim on the channel alive while it runs.
+    Watch {
+        channel: String,
+        #[command(flatten)]
+        w: WatchArgs,
+    },
+}
+
+#[derive(Args)]
+struct WatchArgs {
+    /// Start after this position, as the last watch printed: only what
+    /// happens after it counts. Default: from the start.
+    #[arg(long, default_value_t = 0)]
+    after: u64,
+    /// Give up after this long (exit 124).
+    #[arg(long, value_parser = parse_duration)]
+    timeout: Option<Duration>,
+    /// Never exit on your own; just tell the story.
+    #[arg(long, conflicts_with = "timeout")]
+    forever: bool,
+}
+
+impl WatchArgs {
+    fn watch(self, target: watch::Target, json: bool) -> watch::Watch {
+        watch::Watch {
+            target,
+            after: self.after,
+            timeout: self.timeout,
+            forever: self.forever,
+            json,
+        }
+    }
 }
 
 #[derive(Args)]
@@ -977,6 +1049,7 @@ async fn main_inner(cli: Cli) -> Result<i32, ClientError> {
                 );
             }
         }
+        Cmd::Channel { cmd } => return channel_cmd(&client, &home, cmd, json).await,
         Cmd::Channels => {
             let v = client.get("/channels").await?;
             if json {
@@ -1212,6 +1285,9 @@ async fn tasks(
 ) -> Result<i32, ClientError> {
     let home = conn.home.clone();
     match cmd {
+        TaskCmd::Watch { id, w } => {
+            return watch::watch(&client, w.watch(watch::Target::Task(id), json)).await;
+        }
         TaskCmd::List {
             selector,
             state,
@@ -1623,6 +1699,97 @@ fn print_settled(v: &Value, json: bool) {
             v["task"]["state"].as_str().unwrap_or("")
         );
     }
+}
+
+/// `cork channel ...` (26.4): leading is a claim on a channel.
+async fn channel_cmd(
+    client: &Client,
+    home: &std::path::Path,
+    cmd: ChannelCmd,
+    json: bool,
+) -> Result<i32, ClientError> {
+    let lead_line = |l: &cork_core::lead::Lead, now: i64| {
+        let left = (l.expires_at - now).max(0) / 1000;
+        format!(
+            "{}\tled by {}\tfor {}m{:02}s more",
+            l.channel,
+            l.holder,
+            left / 60,
+            left % 60
+        )
+    };
+    let (op, channel, body) = match cmd {
+        ChannelCmd::Watch { channel, w } => {
+            let channel = projects::fill_short(home, &channel)?;
+            return watch::watch(client, w.watch(watch::Target::Channel(channel), json)).await;
+        }
+        ChannelCmd::List => {
+            let v = client.get("/channels").await?;
+            if json {
+                print_json(&v);
+                return Ok(0);
+            }
+            let c: ChannelsOut = serde_json::from_value(v).map_err(internal)?;
+            let now = client.whoami().await?.now;
+            let mut seen = std::collections::BTreeSet::new();
+            for ch in &c.channels {
+                seen.insert(ch.path.clone());
+                let lead = match &ch.lead {
+                    Some(l) if l.channel == ch.path => format!("led by {}", l.holder),
+                    Some(l) => format!("led by {} (via {})", l.holder, l.channel),
+                    None => "no lead".to_string(),
+                };
+                println!(
+                    "{}\t{} threads\t{} messages\t{lead}",
+                    ch.path, ch.threads, ch.messages
+                );
+            }
+            for l in c.leads.iter().filter(|l| !seen.contains(&l.channel)) {
+                println!("{}", lead_line(l, now));
+            }
+            return Ok(0);
+        }
+        ChannelCmd::Claim {
+            channel,
+            lease,
+            take,
+        } => (
+            "claim",
+            channel,
+            LeadReq {
+                lease_ms: Some(lease.as_millis() as i64),
+                take,
+            },
+        ),
+        ChannelCmd::Renew { channel, lease } => (
+            "renew",
+            channel,
+            LeadReq {
+                lease_ms: Some(lease.as_millis() as i64),
+                take: false,
+            },
+        ),
+        ChannelCmd::Release { channel } => ("release", channel, LeadReq::default()),
+    };
+    let channel = projects::fill_short(home, &channel)?;
+    let v = client
+        .post(
+            &format!("/channels/{}/{op}", cork_client::segment(&channel)),
+            &body,
+            None,
+        )
+        .await?;
+    if json {
+        print_json(&v);
+        return Ok(0);
+    }
+    let out: LeadOut = serde_json::from_value(v).map_err(internal)?;
+    match (&out.lead, op) {
+        (_, "release") => println!("you no longer lead {}", out.channel),
+        (Some(l), _) => println!("{}", lead_line(l, out.now)),
+        (None, _) => println!("nobody leads {}", out.channel),
+    }
+    Ok(0)
 }
 
 fn fmt_time(ms: i64) -> String {

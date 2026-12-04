@@ -255,6 +255,19 @@ fn closest<'a>(w: &str, names: &'a [String]) -> Option<&'a str> {
     (d <= (w.chars().count() / 3).max(2)).then_some(best)
 }
 
+/// A channel as typed, with the short `work` filled in inside a project
+/// (24.9). Nothing else is checked: a lead may claim a channel nothing has
+/// been posted to yet.
+pub fn fill_short(home: &Path, channel: &str) -> Result<String, ClientError> {
+    let ch = channel.trim().trim_matches('/');
+    if ch.split('/').next() == Some(WORK)
+        && let Some(h) = here(home)?
+    {
+        return Ok(format!("{}/{ch}", h.name));
+    }
+    Ok(ch.to_string())
+}
+
 /// The channel a new task goes to (24.9). Inside a project, `work` (and
 /// channels under it) is short for that project's. A
 /// channel shaped like `<p>/features` or `<p>/work` must name a project the

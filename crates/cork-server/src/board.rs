@@ -13,6 +13,7 @@ use crate::clock::Clock;
 use cork_api::*;
 use cork_core::deps::{self, Settled};
 use cork_core::labels::{MENTION_LABEL, TASK_LABEL, parse_filter};
+use cork_core::lead::{Lead, LeadEvent, Leads, lead_stream};
 use cork_core::message::{MESSAGE_POSTED, post_reply, post_root};
 use cork_core::{
     Actor, BoardError, ChannelSelector, CreateTask, Decision, ErrorCode, Message, Millis,
@@ -695,6 +696,9 @@ pub struct Board<S: Store> {
     /// The head when this board started: `/metrics` counters count the
     /// events after it.
     started_head: AtomicU64,
+    /// Who leads each channel (26.4), folded from the `lead:` streams. Held
+    /// across a lead write, so the decision and the fold stay in step.
+    leads: tokio::sync::Mutex<Leads>,
 }
 
 impl<S: Store> Board<S> {
@@ -723,6 +727,7 @@ impl<S: Store> Board<S> {
             store_reads: AtomicU64::new(0),
             metrics: Arc::default(),
             started_head: AtomicU64::new(0),
+            leads: tokio::sync::Mutex::new(Leads::default()),
         });
         board
             .head
@@ -731,6 +736,7 @@ impl<S: Store> Board<S> {
             .started_head
             .store(board.head.load(Ordering::SeqCst), Ordering::SeqCst);
         board.seed_metrics().await?;
+        board.load_leads().await?;
         board.restart_grace().await?;
         tokio::spawn(board.clone().lease_timer());
         tokio::spawn(board.clone().maintenance());
@@ -1217,6 +1223,122 @@ impl<S: Store> Board<S> {
         self.metrics.render(&live, self.cfg.metrics_channels)
     }
 
+    // ---------- leads (26.4) ----------
+
+    async fn load_leads(&self) -> Result<()> {
+        let mut leads = self.leads.lock().await;
+        let mut after = 0;
+        loop {
+            let mut f = EventFilter::after(after, EVENTS_PAGE_MAX);
+            f.types = LeadEvent::TYPES.iter().map(|t| t.to_string()).collect();
+            let page = self.store.read_events(&f).await?;
+            for e in &page.events {
+                let le: LeadEvent = serde_json::from_value(e.data.clone()).map_err(|err| {
+                    BoardError::internal(format!("lead event at {}: {err}", e.position))
+                })?;
+                leads.apply(&le, e.at);
+            }
+            match page.events.last() {
+                Some(last) => after = last.position,
+                None => break,
+            }
+        }
+        Ok(())
+    }
+
+    /// Decide with `f` against the current leads, append what it returns,
+    /// and fold it in once committed.
+    async fn lead_write<F>(&self, caller: &Caller, f: F) -> Result<Vec<LeadEvent>>
+    where
+        F: FnOnce(&Leads, Millis) -> Result<Vec<LeadEvent>>,
+    {
+        let mut leads = self.leads.lock().await;
+        let now = self.now();
+        let evs = f(&leads, now)?;
+        if evs.is_empty() {
+            return Ok(evs);
+        }
+        let actor = caller.actor.to_string();
+        let out = evs.clone();
+        let at = self
+            .write(move |_, b| {
+                for e in &out {
+                    let meta = EventMeta {
+                        channel: Some(e.channel().to_string()),
+                        ..Default::default()
+                    };
+                    let data = serde_json::to_value(e).map_err(json_err)?;
+                    let ne = NewEvent::new(e.event_type(), data, actor.clone(), b.now, meta);
+                    b.push(lead_stream(e.channel()), ExpectedVersion::Any, vec![ne]);
+                }
+                Ok(b.now)
+            })
+            .await?;
+        for e in &evs {
+            leads.apply(e, at);
+        }
+        Ok(evs)
+    }
+
+    /// The caller leads `channel` from now (26.4). `take` takes over a live
+    /// lead. Answers with the lead as it stands.
+    pub async fn claim_lead(
+        &self,
+        caller: &Caller,
+        channel: &str,
+        lease_ms: Option<i64>,
+        take: bool,
+    ) -> Result<Lead> {
+        let who = caller.actor.clone();
+        let ch = cork_core::normalize_channel(channel)?;
+        self.lead_write(caller, |l, now| l.claim(&ch, &who, lease_ms, take, now))
+            .await?;
+        self.lead_of(&ch)
+            .await
+            .ok_or_else(|| BoardError::internal("lead not recorded"))
+    }
+
+    pub async fn renew_lead(
+        &self,
+        caller: &Caller,
+        channel: &str,
+        lease_ms: Option<i64>,
+    ) -> Result<Lead> {
+        let who = caller.actor.clone();
+        let ch = cork_core::normalize_channel(channel)?;
+        self.lead_write(caller, |l, now| {
+            Ok(vec![l.renew(&ch, &who, lease_ms, now)?])
+        })
+        .await?;
+        self.lead_of(&ch)
+            .await
+            .ok_or_else(|| BoardError::internal("lead not recorded"))
+    }
+
+    /// Let go of `channel`. Not leading it is fine: nothing is written.
+    pub async fn release_lead(&self, caller: &Caller, channel: &str) -> Result<bool> {
+        let who = caller.actor.clone();
+        let ch = cork_core::normalize_channel(channel)?;
+        let evs = self
+            .lead_write(caller, |l, now| {
+                Ok(l.release(&ch, &who, now)?.into_iter().collect())
+            })
+            .await?;
+        Ok(!evs.is_empty())
+    }
+
+    /// Who leads `channel` now: its own lead, or one over it.
+    pub async fn lead_of(&self, channel: &str) -> Option<Lead> {
+        let now = self.now();
+        self.leads.lock().await.of(channel, now).cloned()
+    }
+
+    /// Every live lead, by channel.
+    pub async fn leads(&self) -> Vec<Lead> {
+        let now = self.now();
+        self.leads.lock().await.live(now).cloned().collect()
+    }
+
     async fn restart_grace(&self) -> Result<()> {
         let ids = self.store.claimed_tasks().await?;
         for chunk in ids.chunks(EXPIRE_BATCH) {
@@ -1286,19 +1408,21 @@ impl<S: Store> Board<S> {
     }
 
     pub async fn channels(&self) -> Result<ChannelsOut> {
+        let list = self.store.list_channels().await?;
+        let now = self.now();
+        let leads = self.leads.lock().await;
         Ok(ChannelsOut {
-            channels: self
-                .store
-                .list_channels()
-                .await?
+            channels: list
                 .into_iter()
                 .map(|c| ChannelOut {
+                    lead: leads.of(&c.path, now).cloned(),
                     path: c.path,
                     threads: c.threads,
                     messages: c.messages,
                     last_position: c.last_position,
                 })
                 .collect(),
+            leads: leads.live(now).cloned().collect(),
         })
     }
 

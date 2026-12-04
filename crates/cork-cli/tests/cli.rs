@@ -476,3 +476,136 @@ fn version_shows_release_commit_and_build_date() {
         assert!(hash.len() >= 7 && hash.chars().all(|c| c.is_ascii_hexdigit()));
     }
 }
+
+/// 26.4: leading is a claim on a channel, made from the CLI by any profile.
+#[test]
+fn leading_a_channel_is_a_claim() {
+    let e = Env::new();
+    let out = e.ok(&["--as", "claude", "channel", "claim", "shop/work"]);
+    assert!(out.starts_with("shop/work\tled by claude via"), "{out}");
+    // Someone else is refused with task_claimed's exit code, unless they take it.
+    e.expect(7, &["--as", "codex", "channel", "claim", "shop/work/api"]);
+    let v = e.json(&["--as", "codex", "channel", "claim", "shop/work", "--take"]);
+    assert_eq!(v["lead"]["holder"]["profile"], "codex");
+    assert_eq!(v["lead"]["taken_from"]["profile"], "claude");
+    // The old holder has nothing to renew.
+    e.expect(5, &["--as", "claude", "channel", "renew", "shop/work"]);
+    e.ok(&[
+        "--as",
+        "codex",
+        "channel",
+        "renew",
+        "shop/work",
+        "--lease",
+        "1h",
+    ]);
+    let list = e.ok(&["channel", "list"]);
+    assert!(list.contains("shop/work\tled by codex"), "{list}");
+    assert!(
+        e.ok(&["--as", "codex", "channel", "release", "shop/work"])
+            .contains("no longer lead")
+    );
+    let list = e.ok(&["channel", "list"]);
+    assert!(!list.contains("led by"), "{list}");
+}
+
+/// 26.4: `channel watch` tells the story and exits when someone is needed:
+/// 2 for a question, 1 for a failure, 0 when all is done, 124 on timeout.
+/// Running the line it prints carries on past what it already reported.
+#[test]
+fn watch_exits_when_someone_is_needed() {
+    let e = Env::new();
+    e.expect(
+        124,
+        &["channel", "watch", "shop/build", "--timeout", "300ms"],
+    );
+
+    // Watching renews the watcher's lead claim.
+    e.ok(&[
+        "--as",
+        "lead",
+        "channel",
+        "claim",
+        "shop/build",
+        "--lease",
+        "1m",
+    ]);
+    e.expect(
+        124,
+        &[
+            "--as",
+            "lead",
+            "channel",
+            "watch",
+            "shop/build",
+            "--timeout",
+            "300ms",
+        ],
+    );
+    let v = e.json(&["channel", "list"]);
+    let now = e.json(&["whoami"])["now"].as_i64().unwrap();
+    let left = v["leads"][0]["expires_at"].as_i64().unwrap() - now;
+    assert!(left > 10 * 60_000, "{v}");
+
+    let one = e.ok(&["tasks", "create", "shop/build", "build the api"]);
+    let two = e.ok(&[
+        "tasks",
+        "create",
+        "shop/build/ui",
+        "build the ui",
+        "--after",
+        &one,
+    ]);
+    e.ok(&["--as", "a", "tasks", "claim", &one]);
+    e.ok(&["--as", "a", "tasks", "block", &one, "REST or GraphQL?"]);
+    let out = e.expect(2, &["channel", "watch", "shop/build", "--timeout", "10s"]);
+    assert!(out.contains("! asks: REST or GraphQL?"), "{out}");
+    assert!(out.contains(&format!("cork tasks unblock {one}")), "{out}");
+    let again = out
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("Then"))
+        .unwrap()
+        .trim()
+        .to_string();
+    let after = again.rsplit(' ').next().unwrap().to_string();
+
+    // Carrying on does not report the same question again.
+    e.expect(
+        124,
+        &[
+            "channel",
+            "watch",
+            "shop/build",
+            "--after",
+            &after,
+            "--timeout",
+            "500ms",
+        ],
+    );
+
+    // The answer comes, the work goes on, and the second task fails.
+    e.ok(&["tasks", "unblock", &one, "REST"]);
+    e.ok(&["--as", "a", "tasks", "claim", &one]);
+    e.ok(&["--as", "a", "tasks", "complete", &one, "api on cork/x/1"]);
+    let mut w = e.spawn(&[
+        "channel",
+        "watch",
+        "shop/build",
+        "--after",
+        &after,
+        "--timeout",
+        "20s",
+    ]);
+    std::thread::sleep(Duration::from_millis(500));
+    e.ok(&["--as", "b", "tasks", "claim", &two]);
+    e.ok(&["--as", "b", "tasks", "fail", &two, "too hard"]);
+    assert_eq!(wait_exit(&mut w, Duration::from_secs(20)), 1);
+    let out = String::from_utf8(w.wait_with_output().unwrap().stdout).unwrap();
+    assert!(out.contains(&format!("cork tasks escalate {two}")), "{out}");
+
+    // `task watch` follows one task; a finished one exits at once.
+    let out = e.ok(&["--json", "tasks", "watch", &one]);
+    let v: Value = serde_json::from_str(out.lines().last().unwrap()).unwrap();
+    assert_eq!(v["watch"], "done");
+    assert_eq!(e.state(&two), "failed");
+}
