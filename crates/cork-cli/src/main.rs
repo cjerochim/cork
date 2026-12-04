@@ -2085,9 +2085,20 @@ async fn channel_cmd(
     }
     let o: LeadOut = serde_json::from_value(v).map_err(internal)?;
     match (&o.lead, op) {
-        (_, "release") => {
+        (_, "release") if o.released != Some(false) => {
             out::headline(out::Mark::Ok, &format!("you no longer lead {}", o.channel))
         }
+        (Some(l), "release") => out::headline(
+            out::Mark::Stopped,
+            &format!(
+                "nothing to release: {} leads {}, not you",
+                l.holder, o.channel
+            ),
+        ),
+        (None, "release") => out::headline(
+            out::Mark::Stopped,
+            &format!("nothing to release: nobody leads {}", o.channel),
+        ),
         (Some(l), _) => out::headline(
             out::Mark::Ok,
             &format!("{} leads {} for {}", l.holder, o.channel, left(l, o.now)),

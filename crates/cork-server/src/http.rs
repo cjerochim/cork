@@ -364,6 +364,7 @@ async fn lead_op<S: Store>(
     let w = write_req(c, &method, uri.path(), &headers, raw)?;
     let req: LeadReq = body(&w.body)?;
     let channel = cork_core::normalize_channel(&channel)?;
+    let mut released = None;
     let lead = match op.as_str() {
         "claim" => Some(
             app.board
@@ -376,7 +377,7 @@ async fn lead_op<S: Store>(
                 .await?,
         ),
         "release" => {
-            app.board.release_lead(&w.caller, &channel).await?;
+            released = Some(app.board.release_lead(&w.caller, &channel).await?);
             app.board.lead_of(&channel).await
         }
         _ => {
@@ -389,6 +390,7 @@ async fn lead_op<S: Store>(
     Ok(Json(LeadOut {
         channel,
         lead,
+        released,
         now: app.board.now(),
     }))
 }

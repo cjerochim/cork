@@ -510,6 +510,18 @@ fn leading_a_channel_is_a_claim() {
     );
     let list = e.ok(&["channel", "list"]);
     assert!(!list.contains("codex"), "{list}");
+    // Releasing again has nothing to let go of, and says so.
+    let again = e.ok(&["--as", "codex", "channel", "release", "shop/work"]);
+    assert_eq!(again, "○ nothing to release: nobody leads shop/work");
+    let v = e.json(&["--as", "codex", "channel", "release", "shop/work"]);
+    assert_eq!(v["released"], false);
+    e.ok(&["--as", "claude", "channel", "claim", "shop/work"]);
+    let other = e.ok(&["--as", "codex", "channel", "release", "shop/work"]);
+    assert!(
+        other.starts_with("○ nothing to release: claude")
+            && other.ends_with("leads shop/work, not you"),
+        "{other}"
+    );
 }
 
 /// 26.4: `channel watch` tells the story and exits when someone is needed:

@@ -138,6 +138,10 @@ pub struct LeadOut {
     /// Who leads it now. `None` after a release.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lead: Option<Lead>,
+    /// After a release: true if the caller led the channel and now does not,
+    /// false if there was nothing to let go of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub released: Option<bool>,
     pub now: Millis,
 }
 
