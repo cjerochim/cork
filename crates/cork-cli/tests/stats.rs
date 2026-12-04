@@ -1,4 +1,4 @@
-//! `cork stats` against a real daemon (HANDOFF 18.7 items 1, 3, 4): an
+//! `cork board stats` against a real daemon (HANDOFF 18.7 items 1, 3, 4): an
 //! escalation chain charged to its starting model, an attempt killed with
 //! `kill -9` counted as unknown usage, and the same report after `export`
 //! and `serve --import`. Dummy agents only.
@@ -31,7 +31,7 @@ fn run_as(e: &Env, profile: &str, model: &str, task: &str, script: &str) -> i32 
         .env("CORK_MODEL", model)
         .env("CORK_POOL", model)
         .args([
-            "--as", profile, "tasks", "run", task, "--", "sh", "-c", script,
+            "--as", profile, "task", "run", task, "--", "sh", "-c", script,
         ])
         .output()
         .unwrap()
@@ -61,7 +61,7 @@ fn stats_charge_escalations_to_the_start_and_count_killed_attempts() {
     let models = models.to_str().unwrap();
 
     // A: haiku fails; B, its escalated retry, sonnet completes.
-    let a = e.ok(&["tasks", "create", "work", "fix the bug"]);
+    let a = e.ok(&["task", "create", "work", "fix the bug"]);
     assert_eq!(
         run_as(
             &e,
@@ -73,7 +73,7 @@ fn stats_charge_escalations_to_the_start_and_count_killed_attempts() {
         8
     );
     let b = e.ok(&[
-        "tasks",
+        "task",
         "create",
         "work",
         "fix the bug, again",
@@ -84,7 +84,7 @@ fn stats_charge_escalations_to_the_start_and_count_killed_attempts() {
 
     // C: the first wrapper is killed with kill -9, so its usage is lost;
     // haiku then completes it.
-    let c = e.ok(&["tasks", "create", "work", "crash me", "--lease", "1s"]);
+    let c = e.ok(&["task", "create", "work", "crash me", "--lease", "1s"]);
     let pid_file = e.home().join("pid");
     let mut w = e
         .cmd()
@@ -93,7 +93,7 @@ fn stats_charge_escalations_to_the_start_and_count_killed_attempts() {
         .args([
             "--as",
             "f-haiku-2",
-            "tasks",
+            "task",
             "run",
             &c,
             "--",
@@ -116,7 +116,7 @@ fn stats_charge_escalations_to_the_start_and_count_killed_attempts() {
     e.wait_state(&c, "ready", Duration::from_secs(10));
     assert_eq!(run_as(&e, "f-haiku-1", "haiku", &c, &usage(0.2)), 0);
 
-    let r = e.json(&["stats", "--models", models]);
+    let r = e.json(&["board", "stats", "--models", models]);
     let h = group(&r, "haiku");
     assert_eq!(h["tasks"], 2);
     assert_eq!(h["attempts"], 3);
@@ -157,29 +157,30 @@ fn stats_charge_escalations_to_the_start_and_count_killed_attempts() {
     assert_eq!(r["total"]["success_rate"], 2.0 / 3.0);
 
     // The text report says the cost is a lower bound.
-    let text = e.ok(&["stats", "--models", models]);
+    let text = e.ok(&["board", "stats", "--models", models]);
     assert!(text.contains("1 attempts have unknown usage"), "{text}");
     assert!(
         text.lines()
             .any(|l| l.starts_with("haiku") && l.contains("sonnet") && l.contains("$0.60")),
         "{text}"
     );
-    let csv = e.ok(&["stats", "--by", "pool", "--csv"]);
+    let csv = e.ok(&["board", "stats", "--by", "pool", "--csv"]);
     assert!(csv.starts_with("pool,tasks,"), "{csv}");
-    let reasons = e.ok(&["stats", "--reasons"]);
+    let reasons = e.ok(&["board", "stats", "--reasons"]);
     assert!(
         reasons.contains("command exited with status 1"),
         "{reasons}"
     );
     assert!(
-        !e.ok(&["stats"]).contains("command exited"),
+        !e.ok(&["board", "stats"]).contains("command exited"),
         "no text unless --reasons"
     );
 
     // The same numbers from an export, and after serve --import.
     let export = e.home().join("export.jsonl");
-    e.ok(&["export", "--out", export.to_str().unwrap()]);
+    e.ok(&["board", "export", "--out", export.to_str().unwrap()]);
     let from_file = e.json(&[
+        "board",
         "stats",
         "--models",
         models,
@@ -189,14 +190,15 @@ fn stats_charge_escalations_to_the_start_and_count_killed_attempts() {
     assert_eq!(from_file, r);
     let e2 = Env::new();
     let mut d = e2.spawn(&[
-        "serve",
+        "board",
+        "import",
+        export.to_str().unwrap(),
+        "--foreground",
         "--db",
         e2.db().to_str().unwrap(),
-        "--import",
-        export.to_str().unwrap(),
     ]);
     wait_file(&e2.home().join("daemon.json"), Duration::from_secs(10));
-    let imported = e2.json(&["stats", "--models", models]);
+    let imported = e2.json(&["board", "stats", "--models", models]);
     assert_eq!(imported, r);
     unsafe {
         libc::kill(d.id() as i32, libc::SIGTERM);
@@ -204,8 +206,8 @@ fn stats_charge_escalations_to_the_start_and_count_killed_attempts() {
     assert_eq!(wait_exit(&mut d, Duration::from_secs(10)), 0);
 
     // Filters.
-    let only_b = e.json(&["stats", "--label", &format!("retry_of={a}")]);
+    let only_b = e.json(&["board", "stats", "--label", &format!("retry_of={a}")]);
     assert_eq!(only_b["total"]["tasks"], 1);
-    let none = e.json(&["stats", "--channel", "other/"]);
+    let none = e.json(&["board", "stats", "--channel", "other/"]);
     assert_eq!(none["total"]["tasks"], 0);
 }

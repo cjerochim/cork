@@ -1,5 +1,5 @@
 //! Matching tasks to pools (HANDOFF 16.6). One function decides, and both
-//! the dispatcher and `cork workers match` call it, so the dry run always
+//! the dispatcher and `cork team match` call it, so the dry run always
 //! gives the answer the fleet acts on.
 
 use crate::catalog::{Catalog, Needs, tier_keyword};
@@ -78,7 +78,7 @@ impl std::fmt::Display for Verdict {
 }
 
 /// Whether `pool` may take the task. `person` is who the fleet runs as;
-/// a pool without `from` takes only that person's tasks, as `tasks run` does.
+/// a pool without `from` takes only that person's tasks, as `task run` does.
 /// Pass `check_place = false` to judge keywords only (`match --needs`).
 pub fn verdict(pool: &Pool, t: &TaskFacts, person: &str, check_place: bool) -> Verdict {
     if check_place {

@@ -1,19 +1,19 @@
 //! `cork init` (HANDOFF 21.3, 24): starter teams that run as soon as they
 //! are written. The default team is free dummy workers; a real `mixed`
 //! team of real workers is beside it. No skill files: each pool names its
-//! skill, and `cork tasks run` hands it over as `$CORK_SKILL` (22).
+//! skill, and `cork task run` hands it over as `$CORK_SKILL` (22).
 
 use cork_client::ClientError;
 use std::path::Path;
 
 /// What every Claude model runs: the pool's skill,
 /// from `$CORK_SKILL`, goes into the system prompt.
-const CLAUDE: &str = r#"exec claude -p 'You were started by `cork tasks run`. Follow the Cork skill in your system prompt. Your task is in $CORK_TASK_TEXT.' --model {model} --output-format json --max-budget-usd {BUDGET} --append-system-prompt "$(cat "$CORK_SKILL")" --allowedTools "Bash,Edit,Write,Read,Glob,Grep""#;
+const CLAUDE: &str = r#"exec claude -p 'You were started by `cork task run`. Follow the Cork skill in your system prompt. Your task is in $CORK_TASK_TEXT.' --model {model} --output-format json --max-budget-usd {BUDGET} --append-system-prompt "$(cat "$CORK_SKILL")" --allowedTools "Bash,Edit,Write,Read,Glob,Grep""#;
 
 const MODELS: &str = r#"# The models this fleet can run, and what each one is good at (HANDOFF 16).
 # Written by `cork init`. Every field is explained; change what you like.
 
-# The words tasks can ask for: `cork tasks create work "..." --needs code`.
+# The words tasks can ask for: `cork task create work "..." --needs code`.
 [keywords]
 general = "Any small job"
 code = "Writes and changes code"
@@ -28,12 +28,12 @@ cost = 0                 # relative cost: among pools that can take a task, the 
 keywords = ["general", "code", "docs"]
 
 # Claude Code on Haiku. `{model}` becomes the model's name, here `haiku`.
-# --max-budget-usd caps what one task can spend. `cork tasks run` writes the
+# --max-budget-usd caps what one task can spend. `cork task run` writes the
 # worker skill to a file and sets $CORK_SKILL; this command puts it in the
 # agent's system prompt.
 [model.haiku]
 command = ["sh", "-c", '''{HAIKU}''']
-usage = "claude-json"    # read the cost and tokens from Claude Code's JSON, for `cork stats`
+usage = "claude-json"    # read the cost and tokens from Claude Code's JSON, for `cork board stats`
 tier = 1
 cost = 1
 keywords = ["general", "code", "docs"]
@@ -65,7 +65,7 @@ model = "dummy"            # select = "work/" is the default
 count = 2
 
 # Real agents: a mix of Sonnet and Haiku workers. Whoever leads the
-# project's work (you, Claude, any agent) posts the tasks; see `cork skill lead`.
+# project's work (you, Claude, any agent) posts the tasks; see `cork skill show lead`.
 # To use it: `cork team up mixed`, or set default = "mixed" above.
 [team.mixed]
 max_workers = 6            # cap for this team
@@ -150,11 +150,11 @@ pub fn init(home: &Path, force: bool) -> Result<i32, ClientError> {
     }
     println!();
     println!("next:");
-    println!("  cork serve --detach                  # start the board");
+    println!("  cork board up                  # start the board");
     println!("  cd <a project folder>");
     println!("  cork team up --detach                # start its team (dummy workers)");
-    println!("  cork tasks create work \"Say hello\"   # give them something to do");
-    println!("  cork inspect                         # watch it on the board");
+    println!("  cork task create work \"Say hello\"   # give them something to do");
+    println!("  cork board open                         # watch it on the board");
     Ok(0)
 }
 

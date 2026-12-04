@@ -1,4 +1,4 @@
-//! `cork tasks run`: claim a task, run a command, hold the lease while it
+//! `cork task run`: claim a task, run a command, hold the lease while it
 //! runs, and settle from its exit (HANDOFF 9).
 //!
 //! The wrapper keeps the claim in memory only. It never compares its clock

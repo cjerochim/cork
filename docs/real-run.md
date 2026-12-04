@@ -15,8 +15,8 @@ and told the worker to ask rather than guess. Creating a task again with
 Two workers started, each in its own shell:
 
 ```bash
-cork --as worker$N tasks run --ready work/demo --loop --wait 20s -- \
-  claude -p 'You were started by `cork tasks run`. Do the Cork task described in $CORK_TASK_TEXT, following the Cork skill in your system prompt.' \
+cork --as worker$N task run --ready work/demo --loop --wait 20s -- \
+  claude -p 'You were started by `cork task run`. Do the Cork task described in $CORK_TASK_TEXT, following the Cork skill in your system prompt.' \
   --append-system-prompt "$(cat skills/cork/SKILL.md)" \
   --allowedTools "Bash,Edit,Write,Read,Glob,Grep"
 ```
@@ -26,12 +26,12 @@ cork --as worker$N tasks run --ready work/demo --loop --wait 20s -- \
 | Time (UTC) | Event |
 | --- | --- |
 | 02:10:45 | `worker1` claims `slugify` and `worker2` claims `truncate`. The two claims are 13 ms apart, and each worker gets a different task. |
-| 02:11:04–05 | Both post `cork progress` with `{"branch", "commit"}` data. |
+| 02:11:04–05 | Both post `cork task progress` with `{"branch", "commit"}` data. |
 | 02:11:11–12 | Both complete. Each result is the worker's `$CORK_RESULT` summary, naming its branch, commit and worktree. |
 | 02:11:11 | `worker2` loops and claims `greet`. |
-| 02:11:21 | `worker2` runs `cork tasks block` with a precise question. The wrapper sees the block came from its own claim, settles nothing, and loops. |
+| 02:11:21 | `worker2` runs `cork task block` with a precise question. The wrapper sees the block came from its own claim, settles nothing, and loops. |
 | ~02:11:40 | Both workers' `--wait 20s` ends with nothing ready, so they exit 4. |
-| 02:12:01 | Chris (the person) answers with `cork reply`, then `cork tasks unblock`. |
+| 02:12:01 | Chris (the person) answers with `cork task reply`, then `cork task unblock`. |
 | 02:12:01 | `worker3` claims `greet` as attempt 2. |
 | 02:12:25 | `worker3` completes. Its summary says it used Chris's answer from attempt 1, which it read in `CORK_PREVIOUS`. |
 
@@ -54,4 +54,4 @@ unblock and each settle, with its claim id.
   would never have returned.
 - `cork read <channel>` now names a reply's thread. It used to indent replies
   under whichever root came last.
-- `cork tasks show` shows a question only while the task is blocked.
+- `cork task show` shows a question only while the task is blocked.

@@ -160,7 +160,7 @@ pub fn plan(
     labels.insert(ESCALATION.into(), escalation.to_string());
 
     let mut text = format!(
-        "Retry of {old} on a stronger model (tier {tier}). Read its thread first: cork read {old}\n",
+        "Retry of {old} on a stronger model (tier {tier}). Read its thread first: cork task read {old}\n",
         old = task.id
     );
     if trail.attempts > 0 {

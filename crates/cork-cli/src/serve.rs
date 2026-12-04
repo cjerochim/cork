@@ -1,4 +1,4 @@
-//! `cork serve`: the portable daemon (HANDOFF 8.4, 10, 13.4).
+//! `cork board up`: the portable daemon (HANDOFF 8.4, 10, 13.4).
 
 use cork_client::home::{DaemonInfo, FileLock, daemon_file, read_daemon, write_private};
 use cork_server::*;

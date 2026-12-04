@@ -1,4 +1,4 @@
-//! `cork workers keywords` and `cork workers match`, and finding the model
+//! `cork team keywords` and `cork team match`, and finding the model
 //! catalog for `tasks create --needs` (HANDOFF 16.3, 16.6). These read only
 //! the files and the board, so they work without a running fleet.
 
@@ -152,7 +152,7 @@ pub fn keywords(l: &Loaded, json_out: bool) {
     }
 }
 
-/// `cork workers match <task-id | --needs k1,k2 [--channel c]>`.
+/// `cork team match <task-id | --needs k1,k2 [--channel c]>`.
 pub async fn matches(
     l: &Loaded,
     client: Option<&Client>,
@@ -317,7 +317,7 @@ pub async fn matches(
 
 // ---------- the running fleet ----------
 
-/// `cork workers up`: run the supervisor here, or in the background.
+/// `cork team up`: run the supervisor here, or in the background.
 pub async fn up(home: &Path, config: Option<&Path>, detach: bool) -> Result<i32, ClientError> {
     let path = find_config(config).ok_or_else(|| {
         usage("no fleet file named: pass --config FILE, or start a team with `cork team up`")
@@ -327,10 +327,10 @@ pub async fn up(home: &Path, config: Option<&Path>, detach: bool) -> Result<i32,
     let fleet = Fleet::load(&path).map_err(usage)?;
     // Say which file it is, so a stray local one is obvious (23.3).
     if !detach {
-        eprintln!("cork workers: fleet {} from {}", fleet.name, path.display());
+        eprintln!("cork team: fleet {} from {}", fleet.name, path.display());
     }
     for w in fleet.warnings() {
-        eprintln!("cork workers: warning: {w}");
+        eprintln!("cork team: warning: {w}");
     }
     let exe = std::env::current_exe().map_err(|e| ClientError::new("internal", e.to_string()))?;
     let sock = cork_fleet::supervisor::socket_path(home, &fleet.name);

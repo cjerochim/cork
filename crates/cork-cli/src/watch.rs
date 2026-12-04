@@ -27,6 +27,8 @@ pub const TIMED_OUT: i32 = 124;
 const RENEW_EVERY: Duration = Duration::from_secs(5 * 60);
 
 pub enum Target {
+    /// Every channel (`board watch`); always `--forever`.
+    Board,
     /// A full channel name; the watch covers the channels under it too.
     Channel(String),
     Task(String),
@@ -54,7 +56,7 @@ pub async fn watch(client: &Client, w: Watch) -> Result<i32, ClientError> {
     let mut cursor = w.after;
     let mut task = match &w.target {
         Target::Task(id) => Some(id.clone()),
-        Target::Channel(_) => None,
+        Target::Channel(_) | Target::Board => None,
     };
     // Tasks whose trouble (a question, a failure) this watch has seen.
     let mut seen: HashSet<String> = HashSet::new();
@@ -96,6 +98,7 @@ pub async fn watch(client: &Client, w: Watch) -> Result<i32, ClientError> {
         }
         let verdict = match &w.target {
             Target::Channel(ch) => verdict(&channel_tasks(client, ch).await?, w.after, &seen),
+            Target::Board => continue,
             Target::Task(_) => {
                 let id = task.clone().unwrap_or_default();
                 let head = head_of(client, &id).await?;
@@ -131,6 +134,7 @@ async fn read(
         (_, Some(id)) => vec![("thread", id.to_string())],
         (Target::Channel(ch), None) => vec![("channel", format!("{ch}/"))],
         (Target::Task(id), None) => vec![("thread", id.clone())],
+        (Target::Board, None) => vec![("channel", "**".to_string())],
     };
     q.push(("after", after.to_string()));
     q.push(("limit", "200".into()));
@@ -157,14 +161,27 @@ async fn renew_lead(client: &Client, channel: &str) {
 }
 
 async fn channel_tasks(client: &Client, channel: &str) -> Result<Vec<Task>, ClientError> {
+    tasks(client, &format!("{channel}/"), None).await
+}
+
+/// Every task matching a channel selector, in one state or any, each with
+/// its state as of now.
+pub async fn tasks(
+    client: &Client,
+    selector: &str,
+    state: Option<&str>,
+) -> Result<Vec<Task>, ClientError> {
     let mut out = vec![];
     let mut after = 0;
     loop {
-        let p = [
-            ("channel", format!("{channel}/")),
+        let mut p = vec![
+            ("channel", selector.to_string()),
             ("after", after.to_string()),
             ("limit", "500".into()),
         ];
+        if let Some(s) = state {
+            p.push(("state", s.to_string()));
+        }
         let v = client.get(&format!("/tasks{}", query(&p))).await?;
         let page: TasksPage = serde_json::from_value(v).map_err(internal)?;
         let n = page.tasks.len();
@@ -250,7 +267,8 @@ fn verdict(tasks: &[Task], after: u64, seen: &HashSet<String>) -> Verdict {
 fn finish(w: &Watch, code: i32, cursor: u64, tasks: &[Task]) -> Result<i32, ClientError> {
     let again = match &w.target {
         Target::Channel(ch) => format!("cork channel watch {ch} --after {cursor}"),
-        Target::Task(id) => format!("cork tasks watch {id} --after {cursor}"),
+        Target::Task(id) => format!("cork task watch {id} --after {cursor}"),
+        Target::Board => format!("cork board watch --after {cursor}"),
     };
     if w.json {
         let what = match code {
@@ -286,7 +304,7 @@ fn finish(w: &Watch, code: i32, cursor: u64, tasks: &[Task]) -> Result<i32, Clie
             println!("! {} a person", needs(tasks.len()));
             for t in tasks {
                 println!("  {}  {}", t.id, first_line(t.question.as_deref()));
-                println!("  Answer   cork tasks unblock {} \"<answer>\"", t.id);
+                println!("  Answer   cork task unblock {} \"<answer>\"", t.id);
             }
             println!("  Then     {again}");
         }
@@ -295,7 +313,7 @@ fn finish(w: &Watch, code: i32, cursor: u64, tasks: &[Task]) -> Result<i32, Clie
             for t in tasks {
                 let why = t.reason.as_deref().unwrap_or(t.state.as_str());
                 println!("  {}  {}", t.id, first_line(Some(why)));
-                println!("  Retry    cork tasks escalate {}", t.id);
+                println!("  Retry    cork task escalate {}", t.id);
             }
             println!("  Then     {again}");
         }

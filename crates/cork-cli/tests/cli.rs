@@ -9,37 +9,38 @@ use serde_json::Value;
 use std::process::Child;
 use std::time::{Duration, Instant};
 #[test]
-fn post_read_and_claims_are_per_profile() {
+fn read_reply_and_claims_are_per_profile() {
     let e = Env::new();
-    let id = e.ok(&["post", "work", "hello @fixer", "--label", "k=v"]);
-    let thread = e.json(&["read", &id]);
+    let id = e.ok(&["task", "create", "talk", "hello @fixer", "--label", "k=v"]);
+    e.ok(&["task", "reply", &id, "a reply"]);
+    let thread = e.json(&["task", "read", &id]);
     assert_eq!(thread["root"]["text"], "hello @fixer");
     assert_eq!(thread["root"]["labels"]["k"], "v");
-    e.ok(&["reply", &id, "a reply"]);
-    let page = e.json(&["read", "work"]);
-    assert_eq!(page["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(thread["replies"][0]["text"], "a reply");
+    // A channel is followed with `channel watch`, not read.
+    e.expect(2, &["task", "read", "work"]);
 
-    let task = e.ok(&["tasks", "create", "work", "fix it", "--lease", "1m"]);
+    let task = e.ok(&["task", "create", "work", "fix it", "--lease", "1m"]);
     assert_eq!(
-        e.ok(&["--as", "a", "tasks", "claim", "--ready", "work/"])
+        e.ok(&["--as", "a", "task", "claim", "--ready", "work/"])
             .lines()
             .next(),
         Some(task.as_str())
     );
     // Nothing else is ready.
-    e.expect(3, &["--as", "b", "tasks", "claim", "--ready", "work/"]);
+    e.expect(3, &["--as", "b", "task", "claim", "--ready", "work/"]);
     // Claiming a held task by id is task_claimed.
-    e.expect(7, &["--as", "b", "tasks", "claim", &task]);
+    e.expect(7, &["--as", "b", "task", "claim", &task]);
     // Another profile, or the person, has no claim to send.
-    e.expect(6, &["--as", "b", "tasks", "complete", &task, "done"]);
-    e.expect(6, &["tasks", "complete", &task, "done"]);
-    e.ok(&["--as", "a", "tasks", "renew", &task]);
-    e.ok(&["--as", "a", "tasks", "complete", &task, "done"]);
+    e.expect(6, &["--as", "b", "task", "complete", &task, "done"]);
+    e.expect(6, &["task", "complete", &task, "done"]);
+    e.ok(&["--as", "a", "task", "renew", &task]);
+    e.ok(&["--as", "a", "task", "complete", &task, "done"]);
     assert_eq!(e.state(&task), "completed");
     // The claim file is gone once the task is settled.
-    e.expect(6, &["--as", "a", "tasks", "complete", &task, "again"]);
+    e.expect(6, &["--as", "a", "task", "complete", &task, "again"]);
 
-    let hist = e.json(&["tasks", "history", &task]);
+    let hist = e.json(&["task", "history", &task]);
     let types: Vec<&str> = hist["events"]
         .as_array()
         .unwrap()
@@ -58,7 +59,7 @@ fn post_read_and_claims_are_per_profile() {
     // `--at` folds the stream up to a position.
     let created_at = hist["events"][0]["position"].as_u64().unwrap().to_string();
     assert_eq!(
-        e.json(&["tasks", "show", &task, "--at", &created_at])["task"]["state"],
+        e.json(&["task", "show", &task, "--at", &created_at])["task"]["state"],
         "ready"
     );
 }
@@ -66,19 +67,19 @@ fn post_read_and_claims_are_per_profile() {
 #[test]
 fn wait_returns_on_a_matching_post_and_times_out_otherwise() {
     let e = Env::new();
-    e.ok(&["whoami"]);
+    let t = e.ok(&["task", "create", "work/a", "talk here"]);
     e.expect(4, &["wait", "work", "--timeout", "300ms"]);
     let mut w = e.spawn(&["--json", "wait", "work/", "--label", "k=v"]);
     std::thread::sleep(Duration::from_millis(500));
-    e.ok(&["post", "work/a", "no label"]);
-    e.ok(&["post", "work/a", "labelled", "--label", "k=v"]);
+    e.ok(&["task", "reply", &t, "no label"]);
+    e.ok(&["task", "reply", &t, "labelled", "--label", "k=v"]);
     assert_eq!(wait_exit(&mut w, Duration::from_secs(10)), 0);
     let out = w.wait_with_output().unwrap();
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["data"]["text"], "labelled");
 
     // A lead waits for a task to finish.
-    let t = e.ok(&["tasks", "create", "work/plan", "do"]);
+    let t = e.ok(&["task", "create", "work/plan", "do"]);
     let mut w = e.spawn(&[
         "--json",
         "wait",
@@ -89,7 +90,7 @@ fn wait_returns_on_a_matching_post_and_times_out_otherwise() {
         "10s",
     ]);
     std::thread::sleep(Duration::from_millis(500));
-    e.ok(&["--as", "w", "tasks", "run", &t, "--", "true"]);
+    e.ok(&["--as", "w", "task", "run", &t, "--", "true"]);
     assert_eq!(wait_exit(&mut w, Duration::from_secs(10)), 0);
     let v: Value = serde_json::from_slice(&w.wait_with_output().unwrap().stdout).unwrap();
     assert_eq!(v["type"], "TaskCompleted");
@@ -98,13 +99,19 @@ fn wait_returns_on_a_matching_post_and_times_out_otherwise() {
 #[test]
 fn ten_clis_at_once_start_one_daemon() {
     let e = Env::new();
-    let mut kids: Vec<Child> = (0..10).map(|_| e.spawn(&["whoami"])).collect();
+    let mut kids: Vec<Child> = (0..10).map(|_| e.spawn(&["task", "list"])).collect();
     for k in &mut kids {
         assert_eq!(wait_exit(k, Duration::from_secs(20)), 0);
     }
     assert_eq!(e.daemons().len(), 1, "exactly one daemon");
     // A second daemon on the same database exits at once.
-    let o = e.run(&["serve", "--db", e.db().to_str().unwrap()]);
+    let o = e.run(&[
+        "board",
+        "up",
+        "--foreground",
+        "--db",
+        e.db().to_str().unwrap(),
+    ]);
     assert_eq!(o.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&o.stderr).contains("already serving"));
     // So does a rebuild of the live database.
@@ -114,11 +121,11 @@ fn ten_clis_at_once_start_one_daemon() {
 #[test]
 fn run_completes_with_the_result_file_and_fails_on_exit() {
     let e = Env::new();
-    let ok = e.ok(&["tasks", "create", "work", "do it"]);
+    let ok = e.ok(&["task", "create", "work", "do it"]);
     let out = e.ok(&[
         "--as",
         "w",
-        "tasks",
+        "task",
         "run",
         &ok,
         "--",
@@ -128,17 +135,17 @@ fn run_completes_with_the_result_file_and_fails_on_exit() {
     ]);
     assert!(!out.contains("from-file"));
     assert_eq!(
-        e.json(&["tasks", "show", &ok])["task"]["result"],
+        e.json(&["task", "show", &ok])["task"]["result"],
         "from-file\n"
     );
 
-    let bad = e.ok(&["tasks", "create", "work", "fail it"]);
+    let bad = e.ok(&["task", "create", "work", "fail it"]);
     e.expect(
         8,
         &[
             "--as",
             "w",
-            "tasks",
+            "task",
             "run",
             &bad,
             "--",
@@ -147,7 +154,7 @@ fn run_completes_with_the_result_file_and_fails_on_exit() {
             "echo oops >&2; exit 3",
         ],
     );
-    let t = e.json(&["tasks", "show", &bad])["task"].clone();
+    let t = e.json(&["task", "show", &bad])["task"].clone();
     assert_eq!(t["state"], "failed", "an explicit fail is final (6.5)");
     assert!(
         t["reason"]
@@ -157,13 +164,13 @@ fn run_completes_with_the_result_file_and_fails_on_exit() {
     );
 
     // Blocked from inside: the wrapper settles nothing and exits 9.
-    let q = e.ok(&["tasks", "create", "work", "ask"]);
+    let q = e.ok(&["task", "create", "work", "ask"]);
     e.expect(
         9,
         &[
             "--as",
             "w",
-            "tasks",
+            "task",
             "run",
             &q,
             "--lease",
@@ -171,19 +178,19 @@ fn run_completes_with_the_result_file_and_fails_on_exit() {
             "--",
             "sh",
             "-c",
-            "cork tasks block \"$CORK_TASK\" 'which branch?' && sleep 1",
+            "cork task block \"$CORK_TASK\" 'which branch?' && sleep 1",
         ],
     );
     assert_eq!(e.state(&q), "blocked");
 
     // --max-runtime fails the task.
-    let slow = e.ok(&["tasks", "create", "work", "slow"]);
+    let slow = e.ok(&["task", "create", "work", "slow"]);
     e.expect(
         10,
         &[
             "--as",
             "w",
-            "tasks",
+            "task",
             "run",
             &slow,
             "--max-runtime",
@@ -198,7 +205,7 @@ fn run_completes_with_the_result_file_and_fails_on_exit() {
 #[test]
 fn kill_9_worker_then_another_finishes_and_the_late_complete_is_claim_lost() {
     let e = Env::new();
-    let task = e.ok(&["tasks", "create", "work", "crash me", "--lease", "1s"]);
+    let task = e.ok(&["task", "create", "work", "crash me", "--lease", "1s"]);
     let claim_file = e.home().join("claim");
     let pid_file = e.home().join("pid");
     let script = format!(
@@ -207,7 +214,7 @@ fn kill_9_worker_then_another_finishes_and_the_late_complete_is_claim_lost() {
         claim_file.display()
     );
     let mut w1 = e.spawn(&[
-        "--as", "w1", "tasks", "run", &task, "--", "sh", "-c", &script,
+        "--as", "w1", "task", "run", &task, "--", "sh", "-c", &script,
     ]);
     let claim = wait_file(&claim_file, Duration::from_secs(10));
     let sh: i32 = wait_file(&pid_file, Duration::from_secs(10))
@@ -223,14 +230,14 @@ fn kill_9_worker_then_another_finishes_and_the_late_complete_is_claim_lost() {
     // Another worker takes it once the lease ends.
     let started = Instant::now();
     e.ok(&[
-        "--as", "w2", "tasks", "run", "--ready", "work", "--wait", "10s", "--", "true",
+        "--as", "w2", "task", "run", "--ready", "work", "--wait", "10s", "--", "true",
     ]);
     assert!(started.elapsed() < Duration::from_secs(5));
     assert_eq!(e.state(&task), "completed");
     e.expect(
         5,
         &[
-            "--as", "w1", "--claim", &claim, "tasks", "complete", &task, "late",
+            "--as", "w1", "--claim", &claim, "task", "complete", &task, "late",
         ],
     );
 }
@@ -239,7 +246,7 @@ fn kill_9_worker_then_another_finishes_and_the_late_complete_is_claim_lost() {
 fn a_worker_that_kills_itself_uses_up_the_attempts() {
     let e = Env::new();
     let task = e.ok(&[
-        "tasks",
+        "task",
         "create",
         "work",
         "poison",
@@ -253,7 +260,7 @@ fn a_worker_that_kills_itself_uses_up_the_attempts() {
         let o = e.run(&[
             "--as",
             "w",
-            "tasks",
+            "task",
             "run",
             &task,
             "--",
@@ -264,13 +271,13 @@ fn a_worker_that_kills_itself_uses_up_the_attempts() {
         assert_eq!(o.status.code(), None, "the wrapper died by signal");
     }
     e.wait_state(&task, "failed", Duration::from_secs(5));
-    let t = e.json(&["tasks", "show", &task])["task"].clone();
+    let t = e.json(&["task", "show", &task])["task"].clone();
     assert_eq!(t["attempts"], 2);
     // The read above already sees the lapsed lease as failed; the lease
     // timer writes LeaseExpired and TaskFailed a moment later.
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        let hist = e.json(&["tasks", "history", &task]);
+        let hist = e.json(&["task", "history", &task]);
         let types: Vec<String> = hist["events"]
             .as_array()
             .unwrap()
@@ -291,7 +298,7 @@ fn ten_wrappers_survive_a_daemon_restart() {
     let ids: Vec<String> = (0..10)
         .map(|i| {
             e.ok(&[
-                "tasks",
+                "task",
                 "create",
                 "work",
                 &format!("task {i}"),
@@ -307,7 +314,7 @@ fn ten_wrappers_survive_a_daemon_restart() {
             e.spawn(&[
                 "--as",
                 &format!("w{i}"),
-                "tasks",
+                "task",
                 "run",
                 id,
                 "--",
@@ -323,7 +330,7 @@ fn ten_wrappers_survive_a_daemon_restart() {
     // Stop the daemon and start a new one (on a new port) a second later.
     e.stop_daemons(libc::SIGTERM);
     std::thread::sleep(Duration::from_secs(1));
-    e.ok(&["whoami"]);
+    e.ok(&["task", "list"]);
     for k in &mut kids {
         assert_eq!(wait_exit(k, Duration::from_secs(30)), 0);
     }
@@ -335,38 +342,31 @@ fn ten_wrappers_survive_a_daemon_restart() {
 #[test]
 fn export_then_import_gives_the_same_log_and_rebuild_finds_no_diff() {
     let e = Env::new();
-    let m = e.ok(&[
-        "post",
-        "work",
-        "hi @bob",
-        "--label",
-        "k=v",
-        "--data",
-        "{\"a\":1}",
-    ]);
-    e.ok(&["reply", &m, "a reply"]);
-    let t = e.ok(&["tasks", "create", "work/sub", "do", "--label", "step=fix"]);
-    e.ok(&["--as", "a", "tasks", "claim", &t]);
-    e.ok(&["--as", "a", "tasks", "block", &t, "why?"]);
-    e.ok(&["tasks", "unblock", &t, "because"]);
+    let m = e.ok(&["task", "create", "work", "hi @bob", "--label", "k=v"]);
+    e.ok(&["task", "reply", &m, "a reply", "--data", "{\"a\":1}"]);
+    let t = e.ok(&["task", "create", "work/sub", "do", "--label", "step=fix"]);
+    e.ok(&["--as", "a", "task", "claim", &t]);
+    e.ok(&["--as", "a", "task", "block", &t, "why?"]);
+    e.ok(&["task", "unblock", &t, "because"]);
     let export = e.home().join("export.jsonl");
-    e.ok(&["export", "--out", export.to_str().unwrap()]);
+    e.ok(&["board", "export", "--out", export.to_str().unwrap()]);
     let original = std::fs::read_to_string(&export).unwrap();
     assert!(original.lines().count() >= 7);
 
     // Import into a fresh home.
     let e2 = Env::new();
     let mut d = e2.spawn(&[
-        "serve",
+        "board",
+        "import",
+        export.to_str().unwrap(),
+        "--foreground",
         "--db",
         e2.db().to_str().unwrap(),
-        "--import",
-        export.to_str().unwrap(),
     ]);
     wait_file(&e2.home().join("daemon.json"), Duration::from_secs(10));
-    let again = e2.ok(&["export"]);
+    let again = e2.ok(&["board", "export"]);
     assert_eq!(again, original.trim());
-    assert_eq!(e2.json(&["tasks", "show", &t])["task"]["state"], "ready");
+    assert_eq!(e2.json(&["task", "show", &t])["task"]["state"], "ready");
     unsafe {
         libc::kill(d.id() as i32, libc::SIGTERM);
     }
@@ -398,8 +398,8 @@ fn export_then_import_gives_the_same_log_and_rebuild_finds_no_diff() {
 #[test]
 fn sigterm_releases_and_a_lost_daemon_exits_11() {
     let e = Env::new();
-    let task = e.ok(&["tasks", "create", "work", "stop me", "--lease", "1s"]);
-    let mut w = e.spawn(&["--as", "w", "tasks", "run", &task, "--", "sleep", "30"]);
+    let task = e.ok(&["task", "create", "work", "stop me", "--lease", "1s"]);
+    let mut w = e.spawn(&["--as", "w", "task", "run", &task, "--", "sleep", "30"]);
     e.wait_state(&task, "claimed", Duration::from_secs(5));
     unsafe {
         libc::kill(w.id() as i32, libc::SIGTERM);
@@ -408,7 +408,7 @@ fn sigterm_releases_and_a_lost_daemon_exits_11() {
     assert_eq!(e.state(&task), "ready", "released, not failed");
 
     // The daemon goes away for good: the wrapper stops the command near the lease end.
-    let mut w = e.spawn(&["--as", "w", "tasks", "run", &task, "--", "sleep", "30"]);
+    let mut w = e.spawn(&["--as", "w", "task", "run", &task, "--", "sleep", "30"]);
     e.wait_state(&task, "claimed", Duration::from_secs(5));
     e.stop_daemons(libc::SIGKILL);
     let started = Instant::now();
@@ -423,11 +423,11 @@ fn sigterm_releases_and_a_lost_daemon_exits_11() {
 #[test]
 fn patterns_on_the_command_line() {
     let e = Env::new();
-    let a = e.ok(&["tasks", "create", "work/api/tests", "a"]);
-    let _b = e.ok(&["tasks", "create", "work/tests", "b"]);
-    let c = e.ok(&["tasks", "create", "docs/howto", "c"]);
+    let a = e.ok(&["task", "create", "work/api/tests", "a"]);
+    let _b = e.ok(&["task", "create", "work/tests", "b"]);
+    let c = e.ok(&["task", "create", "docs/howto", "c"]);
     let ids = |sel: &str| -> Vec<String> {
-        e.json(&["tasks", "list", sel])["tasks"]
+        e.json(&["task", "list", sel])["tasks"]
             .as_array()
             .unwrap()
             .iter()
@@ -436,16 +436,14 @@ fn patterns_on_the_command_line() {
     };
     assert_eq!(ids("work/*/tests,docs/"), [a.clone(), c.clone()]);
     assert_eq!(ids("**,!work/"), [c]);
-    let page = e.json(&["read", "work/*/tests"]);
-    assert_eq!(page["messages"].as_array().unwrap().len(), 1);
     assert_eq!(
-        e.ok(&["--as", "w", "tasks", "claim", "--ready", "work/*/tests"])
+        e.ok(&["--as", "w", "task", "claim", "--ready", "work/*/tests"])
             .lines()
             .next(),
         Some(a.as_str())
     );
     // A partial wildcard is refused, with the reason.
-    let o = e.run(&["tasks", "list", "work-*"]);
+    let o = e.run(&["task", "list", "work-*"]);
     assert!(!o.status.success());
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(err.contains("whole segment"), "{err}");
@@ -543,24 +541,24 @@ fn watch_exits_when_someone_is_needed() {
         ],
     );
     let v = e.json(&["channel", "list"]);
-    let now = e.json(&["whoami"])["now"].as_i64().unwrap();
+    let now = e.json(&["board", "status"])["you"]["now"].as_i64().unwrap();
     let left = v["leads"][0]["expires_at"].as_i64().unwrap() - now;
     assert!(left > 10 * 60_000, "{v}");
 
-    let one = e.ok(&["tasks", "create", "shop/build", "build the api"]);
+    let one = e.ok(&["task", "create", "shop/build", "build the api"]);
     let two = e.ok(&[
-        "tasks",
+        "task",
         "create",
         "shop/build/ui",
         "build the ui",
         "--after",
         &one,
     ]);
-    e.ok(&["--as", "a", "tasks", "claim", &one]);
-    e.ok(&["--as", "a", "tasks", "block", &one, "REST or GraphQL?"]);
+    e.ok(&["--as", "a", "task", "claim", &one]);
+    e.ok(&["--as", "a", "task", "block", &one, "REST or GraphQL?"]);
     let out = e.expect(2, &["channel", "watch", "shop/build", "--timeout", "10s"]);
     assert!(out.contains("! asks: REST or GraphQL?"), "{out}");
-    assert!(out.contains(&format!("cork tasks unblock {one}")), "{out}");
+    assert!(out.contains(&format!("cork task unblock {one}")), "{out}");
     let again = out
         .lines()
         .find_map(|l| l.trim().strip_prefix("Then"))
@@ -584,9 +582,9 @@ fn watch_exits_when_someone_is_needed() {
     );
 
     // The answer comes, the work goes on, and the second task fails.
-    e.ok(&["tasks", "unblock", &one, "REST"]);
-    e.ok(&["--as", "a", "tasks", "claim", &one]);
-    e.ok(&["--as", "a", "tasks", "complete", &one, "api on cork/x/1"]);
+    e.ok(&["task", "unblock", &one, "REST"]);
+    e.ok(&["--as", "a", "task", "claim", &one]);
+    e.ok(&["--as", "a", "task", "complete", &one, "api on cork/x/1"]);
     let mut w = e.spawn(&[
         "channel",
         "watch",
@@ -597,15 +595,38 @@ fn watch_exits_when_someone_is_needed() {
         "20s",
     ]);
     std::thread::sleep(Duration::from_millis(500));
-    e.ok(&["--as", "b", "tasks", "claim", &two]);
-    e.ok(&["--as", "b", "tasks", "fail", &two, "too hard"]);
+    e.ok(&["--as", "b", "task", "claim", &two]);
+    e.ok(&["--as", "b", "task", "fail", &two, "too hard"]);
     assert_eq!(wait_exit(&mut w, Duration::from_secs(20)), 1);
     let out = String::from_utf8(w.wait_with_output().unwrap().stdout).unwrap();
-    assert!(out.contains(&format!("cork tasks escalate {two}")), "{out}");
+    assert!(out.contains(&format!("cork task escalate {two}")), "{out}");
 
     // `task watch` follows one task; a finished one exits at once.
-    let out = e.ok(&["--json", "tasks", "watch", &one]);
+    let out = e.ok(&["--json", "task", "watch", &one]);
     let v: Value = serde_json::from_str(out.lines().last().unwrap()).unwrap();
     assert_eq!(v["watch"], "done");
     assert_eq!(e.state(&two), "failed");
+}
+
+/// 26.11 decision 2: today's names keep working in 0.5, each with a note
+/// that says the new one. `post` and `workers` are gone.
+#[test]
+fn old_names_still_work_for_one_release() {
+    let e = Env::new();
+    let o = e.run(&["--as", "w", "tasks", "create", "work", "old"]);
+    assert!(o.status.success());
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("`cork tasks` is now `cork task`"), "{err}");
+    let id = String::from_utf8(o.stdout).unwrap().trim().to_string();
+    e.ok(&["reply", &id, "still here"]);
+    assert_eq!(e.json(&["read", &id])["replies"][0]["text"], "still here");
+    assert!(e.ok(&["channels"]).contains("work"));
+    assert!(e.ok(&["skill"]).contains("worker"));
+    assert!(e.ok(&["skill", "worker"]).contains("name: cork"));
+    assert!(e.ok(&["whoami"]).contains("tester"));
+    assert_eq!(e.run(&["serve", "status"]).status.code(), Some(0));
+    let o = e.run(&["post", "work", "hi"]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("`cork post` is gone"));
+    assert_eq!(e.run(&["workers", "list"]).status.code(), Some(2));
 }

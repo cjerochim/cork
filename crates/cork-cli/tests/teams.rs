@@ -57,7 +57,7 @@ fn json_in(e: &Env, dir: &Path, args: &[&str]) -> Value {
 }
 
 fn create_in(e: &Env, dir: &Path, channel: &str, text: &str) -> Value {
-    json_in(e, dir, &["tasks", "create", channel, text])["task"].clone()
+    json_in(e, dir, &["task", "create", channel, text])["task"].clone()
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -117,7 +117,7 @@ fn down(e: &Env, project: &str, mut team: Child) {
 }
 
 fn result(e: &Env, id: &str) -> Vec<String> {
-    e.json(&["tasks", "show", id])["task"]["result"]
+    e.json(&["task", "show", id])["task"]["result"]
         .as_str()
         .unwrap_or_default()
         .split('|')
@@ -126,7 +126,7 @@ fn result(e: &Env, id: &str) -> Vec<String> {
 }
 
 fn claimers(e: &Env, id: &str) -> Vec<String> {
-    e.json(&["tasks", "history", id])["events"]
+    e.json(&["task", "history", id])["events"]
         .as_array()
         .into_iter()
         .flatten()
@@ -137,7 +137,7 @@ fn claimers(e: &Env, id: &str) -> Vec<String> {
 
 /// Every roster the teams posted to `cork/fleet`.
 fn rosters(e: &Env) -> Vec<Value> {
-    e.ok(&["export"])
+    e.ok(&["board", "export"])
         .lines()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
         .filter(|ev| {
@@ -374,7 +374,7 @@ fn same_names_and_unknown_projects_are_refused() {
     // Once it is a project of its own (it has a cork.toml), posting from it
     // is refused too, so a card can't reach the other folder's team.
     std::fs::write(y.join("cork.toml"), "").unwrap();
-    let o = run_in(&e, &y, &["tasks", "create", "work", "x"]);
+    let o = run_in(&e, &y, &["task", "create", "work", "x"]);
     assert_eq!(o.status.code(), Some(2), "{o:?}");
     // With a name of its own, it is fine.
     std::fs::write(y.join("cork.toml"), "name = \"app-y\"\n").unwrap();
@@ -383,7 +383,7 @@ fn same_names_and_unknown_projects_are_refused() {
 
     // A project-shaped channel nobody uses is refused, with a suggestion.
     let elsewhere = tempfile::tempdir().unwrap();
-    let o = run_in(&e, elsewhere.path(), &["tasks", "create", "ap/work", "x"]);
+    let o = run_in(&e, elsewhere.path(), &["task", "create", "ap/work", "x"]);
     assert_eq!(o.status.code(), Some(2), "{o:?}");
     assert!(
         String::from_utf8_lossy(&o.stderr).contains("did you mean `app`?"),
@@ -492,7 +492,7 @@ keywords = ["general"]
     let c = id(json_in(
         &e,
         &p,
-        &["tasks", "create", "work", "c", "--after", &a, "--after", &b],
+        &["task", "create", "work", "c", "--after", &a, "--after", &b],
     )["task"]
         .clone());
     e.wait_state(&c, "completed", Duration::from_secs(40));
@@ -504,7 +504,7 @@ keywords = ["general"]
     let f = id(json_in(
         &e,
         &p,
-        &["tasks", "create", "work", "f", "--after", &d, "--after", &x],
+        &["task", "create", "work", "f", "--after", &d, "--after", &x],
     )["task"]
         .clone());
     e.wait_state(&f, "completed", Duration::from_secs(40));

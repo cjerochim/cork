@@ -1,5 +1,5 @@
 //! Skills (HANDOFF 22): one way for every agent. A pool names its skill,
-//! `cork tasks run` hands it over as `$CORK_SKILL`, and `cork skill` prints
+//! `cork task run` hands it over as `$CORK_SKILL`, and `cork skill` prints
 //! the same text. Only dummy `sh` commands run, never a paid agent.
 
 mod common;
@@ -13,7 +13,7 @@ const SHOW: &str =
     r#"sed -n 2p "$CORK_SKILL" > "$CORK_RESULT"; echo "$CORK_SKILL_NAME" >> "$CORK_RESULT""#;
 
 fn result(e: &Env, id: &str) -> String {
-    e.json(&["tasks", "show", id])["task"]["result"]
+    e.json(&["task", "show", id])["task"]["result"]
         .as_str()
         .unwrap()
         .trim()
@@ -21,7 +21,7 @@ fn result(e: &Env, id: &str) -> String {
 }
 
 fn create(e: &Env, channel: &str, text: &str) -> String {
-    e.json(&["tasks", "create", channel, text])["task"]["id"]
+    e.json(&["task", "create", channel, text])["task"]["id"]
         .as_str()
         .unwrap()
         .to_string()
@@ -35,17 +35,17 @@ fn tasks_run_hands_over_the_worker_skill_or_one_by_name() {
     let feature = create(&e, "features", "a feature");
     let other = create(&e, "work", "another job");
 
-    e.ok(&["tasks", "run", &work, "--", "sh", "-c", SHOW]);
+    e.ok(&["task", "run", &work, "--", "sh", "-c", SHOW]);
     assert_eq!(result(&e, &work), "name: cork\nworker");
-    e.ok(&["tasks", "run", &feature, "--", "sh", "-c", SHOW]);
+    e.ok(&["task", "run", &feature, "--", "sh", "-c", SHOW]);
     assert_eq!(result(&e, &feature), "name: cork\nworker");
     // `client` is the lead skill's old name.
     e.ok(&[
-        "tasks", "run", &other, "--skill", "client", "--", "sh", "-c", SHOW,
+        "task", "run", &other, "--skill", "client", "--", "sh", "-c", SHOW,
     ]);
     assert_eq!(result(&e, &other), "name: cork-lead\nlead");
 
-    let o = e.run(&["tasks", "run", &other, "--skill", "leader", "--", "true"]);
+    let o = e.run(&["task", "run", &other, "--skill", "leader", "--", "true"]);
     assert_eq!(o.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&o.stderr).contains("worker, lead"));
 }
@@ -54,13 +54,13 @@ fn tasks_run_hands_over_the_worker_skill_or_one_by_name() {
 fn the_file_is_the_text_cork_skill_prints() {
     let e = Env::new();
     let want = e.home().join("worker.md");
-    std::fs::write(&want, e.run(&["skill", "worker"]).stdout).unwrap();
+    std::fs::write(&want, e.run(&["skill", "show", "worker"]).stdout).unwrap();
     let id = create(&e, "work", "a job");
     let o = e
         .cmd()
         .env("WANT", &want)
         .args([
-            "tasks",
+            "task",
             "run",
             &id,
             "--",
@@ -93,7 +93,7 @@ model = "dummy"
 select = "features/"
 "#;
     std::fs::write(&config, format!("{fleet_file}skill = \"lead\"\n")).unwrap();
-    let o = e.run(&["workers", "up", "--config", config.to_str().unwrap()]);
+    let o = e.run(&["team", "up", "--config", config.to_str().unwrap()]);
     assert_eq!(o.status.code(), Some(2));
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(err.contains("no lead worker"), "{err}");
@@ -103,7 +103,7 @@ select = "features/"
     let f = std::fs::File::create(&log).unwrap();
     let mut fleet = e
         .cmd()
-        .args(["workers", "up", "--config"])
+        .args(["team", "up", "--config"])
         .arg(&config)
         .stdout(f.try_clone().unwrap())
         .stderr(f)
@@ -114,7 +114,7 @@ select = "features/"
     assert!(text.contains("pool `lead` takes features"), "{text}");
     let deadline = Instant::now() + Duration::from_secs(15);
     while e
-        .run(&["workers", "status", "--fleet", "skills"])
+        .run(&["team", "status", "--fleet", "skills"])
         .status
         .code()
         != Some(0)
@@ -129,7 +129,7 @@ select = "features/"
         e.wait_state(id, "completed", Duration::from_secs(30));
         assert_eq!(result(&e, id), "name: cork\nworker");
     }
-    e.ok(&["workers", "down", "--now", "--fleet", "skills"]);
+    e.ok(&["team", "down", "--now", "--fleet", "skills"]);
     wait_exit(&mut fleet, Duration::from_secs(15));
 }
 
@@ -151,7 +151,7 @@ fn an_old_skill_path_gets_a_warning() {
     let f = std::fs::File::create(&log).unwrap();
     let mut fleet = e
         .cmd()
-        .args(["workers", "up", "--config"])
+        .args(["team", "up", "--config"])
         .arg(&config)
         .stdout(f.try_clone().unwrap())
         .stderr(f)
@@ -166,16 +166,11 @@ fn an_old_skill_path_gets_a_warning() {
     // The warning is printed before the control socket exists, so wait for
     // the fleet to answer before stopping it, like the test above.
     let deadline = Instant::now() + Duration::from_secs(15);
-    while e
-        .run(&["workers", "status", "--fleet", "old"])
-        .status
-        .code()
-        != Some(0)
-    {
+    while e.run(&["team", "status", "--fleet", "old"]).status.code() != Some(0) {
         assert!(Instant::now() < deadline, "fleet did not start");
         std::thread::sleep(Duration::from_millis(100));
     }
-    e.ok(&["workers", "down", "--now", "--fleet", "old"]);
+    e.ok(&["team", "down", "--now", "--fleet", "old"]);
     wait_exit(&mut fleet, Duration::from_secs(15));
 }
 
@@ -198,15 +193,15 @@ fn wait_file_containing(p: &std::path::Path, needle: &str, within: Duration) -> 
 #[test]
 fn cork_skill_lists_prints_and_installs_without_a_daemon() {
     let e = Env::new();
-    let list = e.ok(&["skill"]);
+    let list = e.ok(&["skill", "list"]);
     for s in ["worker", "lead"] {
         assert!(list.contains(s), "{list}");
     }
     assert!(!list.contains("client"), "{list}");
-    assert!(e.ok(&["skill", "lead"]).contains("name: cork-lead"));
+    assert!(e.ok(&["skill", "show", "lead"]).contains("name: cork-lead"));
     // The old name still finds the lead skill, and says so.
-    let o = e.run(&["skill", "client"]);
-    assert_eq!(o.stdout, e.run(&["skill", "lead"]).stdout);
+    let o = e.run(&["skill", "show", "client"]);
+    assert_eq!(o.stdout, e.run(&["skill", "show", "lead"]).stdout);
     assert!(String::from_utf8_lossy(&o.stderr).contains("now the lead skill"));
     let dir = tempfile::tempdir().unwrap();
     e.ok(&[
@@ -217,6 +212,9 @@ fn cork_skill_lists_prints_and_installs_without_a_daemon() {
         dir.path().to_str().unwrap(),
     ]);
     let installed = std::fs::read_to_string(dir.path().join("cork-lead/SKILL.md")).unwrap();
-    assert_eq!(installed.as_bytes(), e.run(&["skill", "lead"]).stdout);
+    assert_eq!(
+        installed.as_bytes(),
+        e.run(&["skill", "show", "lead"]).stdout
+    );
     assert!(e.daemons().is_empty(), "no daemon was started");
 }

@@ -1,4 +1,4 @@
-//! `cork stats` (HANDOFF 18.3): replay the log through `/events`, or read
+//! `cork board stats` (HANDOFF 18.3): replay the log through `/events`, or read
 //! an export, and print flow, usage and cost per successful task. It reads,
 //! never writes.
 
