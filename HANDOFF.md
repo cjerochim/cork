@@ -2203,7 +2203,7 @@ Agents run by a team (`CORK_TASK` set) cannot start, scale or stop a team, as th
 
 ## 25. The mental model
 
-**Status (2026-12-04):** concepts agreed with Chris in discussion. This page is only the pieces and how they relate: no commands, config or code yet. Those come once this reads right.
+**Status (2026-12-04):** approved by Chris. This page is only the pieces and how they relate; commands and config are in 26.
 
 **Why:** the first real run (the Todo app) worked, but felt clunky. Saying which project was fiddly, the lead agent stopped without joining the work up, and whoever posted the work had nothing simple to watch. The fix is a simpler model, not more parts.
 
@@ -2250,7 +2250,7 @@ Full control of its own channel: look, watch, plan, post, retry, answer, and res
 
 ## 26. Commands and config, on the model of 25
 
-**Status (2026-12-04):** design for Chris's review, on top of the model he approved (25). Not built. Ships as 0.5.0, with today's names kept as aliases for that one release.
+**Status (2026-12-04):** agreed with Chris ("go", with all five recommendations in 26.11), on top of the model he approved (25). Being built in small PRs. Ships as 0.5.0, with today's names kept as aliases for that one release.
 
 ### 26.1 One shape: `cork <thing> <verb>`
 
@@ -2419,7 +2419,9 @@ The old `lead` skill (for the lead agent) and `client` go; `cork skill show clie
 
 The lead pool, lead agent, its skill and the `features` channel; `kind=feature`; `projects add/remove/prune` and the 0.3 migration; `workers` as a name; `models.toml` and `teams.toml` as separate files; `wait` and `tail` as separate commands; `whoami`, `inspect`, `serve`, `export`, `token`, `stats` and `channels` as top-level commands (they move under `board` and `channel`); plural `tasks`; workers merging by hand.
 
-### 26.11 Open decisions
+### 26.11 Decided with Chris (2026-12-04)
+
+Chris accepted each recommendation below.
 
 1. **`up` in the background by default**, for board and team, with `watch` and `--foreground`. *Recommend yes:* nobody feels stuck, and it is the same for both.
 2. **Old names as aliases for one release (0.5), then gone.** *Recommend yes:* scripts and Chris's notes keep working while the docs switch.
