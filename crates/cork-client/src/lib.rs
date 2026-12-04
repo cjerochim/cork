@@ -35,7 +35,7 @@ impl ClientError {
             "timeout" => 4,
             "claim_lost" => 5,
             "claim_not_held" => 6,
-            "task_claimed" => 7,
+            "task_claimed" | "channel_led" => 7,
             "usage" => 2,
             _ => 1,
         }

@@ -34,10 +34,12 @@ pub enum ErrorCode {
     Internal,
     /// The store cannot write (for example, disk full) or the server is at a limit.
     Unavailable,
+    /// Someone else leads the channel, or one over or under it (HANDOFF 26.4).
+    ChannelLed,
 }
 
 impl ErrorCode {
-    pub const ALL: [ErrorCode; 17] = [
+    pub const ALL: [ErrorCode; 18] = [
         ErrorCode::TaskClaimed,
         ErrorCode::ClaimLost,
         ErrorCode::ClaimNotHeld,
@@ -55,6 +57,7 @@ impl ErrorCode {
         ErrorCode::RateLimited,
         ErrorCode::Internal,
         ErrorCode::Unavailable,
+        ErrorCode::ChannelLed,
     ];
 
     /// The HTTP status for this code (HANDOFF 7.3). `nothing_ready` and
@@ -62,6 +65,7 @@ impl ErrorCode {
     pub fn http_status(self) -> u16 {
         match self {
             ErrorCode::TaskClaimed
+            | ErrorCode::ChannelLed
             | ErrorCode::ClaimLost
             | ErrorCode::ClaimNotHeld
             | ErrorCode::InvalidState
@@ -97,6 +101,7 @@ impl ErrorCode {
             ErrorCode::RateLimited => "rate_limited",
             ErrorCode::Internal => "internal",
             ErrorCode::Unavailable => "unavailable",
+            ErrorCode::ChannelLed => "channel_led",
         }
     }
 }

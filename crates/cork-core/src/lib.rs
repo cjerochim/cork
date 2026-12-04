@@ -9,6 +9,7 @@ pub mod channel;
 pub mod deps;
 pub mod error;
 pub mod labels;
+pub mod lead;
 pub mod message;
 pub mod schema;
 pub mod skills;

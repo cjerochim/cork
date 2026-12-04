@@ -2,6 +2,7 @@
 //! and every client. Changes are additive only: new routes, new optional
 //! fields. Clients ignore fields and event types they do not know.
 
+use cork_core::lead::Lead;
 use cork_core::{Actor, Labels, Message, Millis, Task, TaskState};
 use serde::{Deserialize, Serialize};
 
@@ -106,11 +107,38 @@ pub struct ChannelOut {
     pub threads: u64,
     pub messages: u64,
     pub last_position: u64,
+    /// Who leads it, or a channel over it (26.4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead: Option<Lead>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChannelsOut {
     pub channels: Vec<ChannelOut>,
+    /// Every live lead, including channels with nothing posted yet (26.4).
+    #[serde(default)]
+    pub leads: Vec<Lead>,
+}
+
+/// Body for claiming, renewing or releasing a channel's lead (26.4).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LeadReq {
+    /// How long the claim lasts; default 15 minutes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease_ms: Option<i64>,
+    /// Take over someone else's live lead.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub take: bool,
+}
+
+/// The answer to a lead claim, renew or release.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LeadOut {
+    pub channel: String,
+    /// Who leads it now. `None` after a release.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead: Option<Lead>,
+    pub now: Millis,
 }
 
 // ---------- events ----------
