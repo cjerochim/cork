@@ -33,22 +33,22 @@ models = "models.toml"
 
 [pool.strong]
 model = "opus"
-select = "work/"
+select = "jobs/"
 
 [pool.fast]
 model = "haiku"
-select = "work/"
+select = "jobs/"
 count = 2
 
 [pool.review]
 model = "reviewer"
-select = "work/"
+select = "jobs/"
 "#;
 
 #[test]
 fn needs_checks_the_vocabulary_and_rewrites_aliases() {
     let e = env_with_catalog(None);
-    let o = e.run(&["task", "create", "work", "x", "--needs", "typscript"]);
+    let o = e.run(&["task", "create", "jobs", "x", "--needs", "typscript"]);
     assert_eq!(o.status.code(), Some(2));
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(
@@ -56,7 +56,7 @@ fn needs_checks_the_vocabulary_and_rewrites_aliases() {
         "{err}"
     );
     let id = e.ok(&[
-        "task", "create", "work", "x", "--needs", "ts,docs", "--needs", "tier-2",
+        "task", "create", "jobs", "x", "--needs", "ts,docs", "--needs", "tier-2",
     ]);
     let t = e.json(&["task", "show", &id]);
     let labels = &t["task"]["labels"];
@@ -65,13 +65,13 @@ fn needs_checks_the_vocabulary_and_rewrites_aliases() {
     assert_eq!(labels["needs.tier-2"], "yes");
     assert!(labels.get("needs.ts").is_none());
     // tier-4 does not exist in this catalog.
-    e.expect(2, &["task", "create", "work", "x", "--needs", "tier-4"]);
+    e.expect(2, &["task", "create", "jobs", "x", "--needs", "tier-4"]);
 }
 
 #[test]
 fn needs_without_a_catalog_is_a_usage_error() {
     let e = Env::new();
-    let o = e.run(&["task", "create", "work", "x", "--needs", "rust"]);
+    let o = e.run(&["task", "create", "jobs", "x", "--needs", "rust"]);
     assert_eq!(o.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&o.stderr).contains("no model catalog"));
     // --models names one explicitly.
@@ -79,7 +79,7 @@ fn needs_without_a_catalog_is_a_usage_error() {
     e.ok(&[
         "task",
         "create",
-        "work",
+        "jobs",
         "x",
         "--needs",
         "rust",
@@ -125,7 +125,7 @@ fn match_before_the_task_exists() {
 #[test]
 fn match_a_task_against_the_fleet() {
     let e = env_with_catalog(Some(WORKERS));
-    let id = e.ok(&["task", "create", "work/app", "port it", "--needs", "rust"]);
+    let id = e.ok(&["task", "create", "jobs/app", "port it", "--needs", "rust"]);
     let out = e.ok(&["team", "match", &id]);
     assert!(out.contains("pool fast (haiku): missing rust"), "{out}");
     assert!(out.contains("pool strong (opus): covers"), "{out}");
@@ -136,7 +136,7 @@ fn match_a_task_against_the_fleet() {
     let docs = e.ok(&[
         "task",
         "create",
-        "work/app",
+        "jobs/app",
         "typo",
         "--needs",
         "documentation",
@@ -148,7 +148,7 @@ fn match_a_task_against_the_fleet() {
     let raw = e.ok(&[
         "task",
         "create",
-        "work/app",
+        "jobs/app",
         "x",
         "--label",
         "needs.typscript=yes",
@@ -172,12 +172,12 @@ fn match_a_task_against_the_fleet() {
 #[test]
 fn wait_type_wakes_on_any_child_of_a_feature() {
     let e = Env::new();
-    let a = e.ok(&["task", "create", "work", "child a", "--label", "parent=F1"]);
-    let _other = e.ok(&["task", "create", "work", "unrelated"]);
+    let a = e.ok(&["task", "create", "jobs", "child a", "--label", "parent=F1"]);
+    let _other = e.ok(&["task", "create", "jobs", "unrelated"]);
     let mut w = e.spawn(&[
         "--json",
         "wait",
-        "work/",
+        "jobs/",
         "--label",
         "parent=F1",
         "--type",

@@ -353,7 +353,7 @@ fn teams_are_picked_by_name_project_first_and_edits_apply_while_running() {
 }
 
 #[test]
-fn same_names_and_unknown_projects_are_refused() {
+fn same_names_are_refused_and_a_short_name_needs_a_project() {
     let e = Env::new();
     home(
         &e,
@@ -381,15 +381,22 @@ fn same_names_and_unknown_projects_are_refused() {
     let c = create_in(&e, &y, "work", "y's");
     assert_eq!(c["channel"], "app-y/work");
 
-    // A project-shaped channel nobody uses is refused, with a suggestion.
+    // Outside a project, the short `work` is refused, naming the projects
+    // the board knows; a channel named in full is fine from anywhere (26.3).
     let elsewhere = tempfile::tempdir().unwrap();
-    let o = run_in(&e, elsewhere.path(), &["task", "create", "ap/work", "x"]);
+    let o = run_in(&e, elsewhere.path(), &["task", "create", "work", "x"]);
     assert_eq!(o.status.code(), Some(2), "{o:?}");
-    assert!(
-        String::from_utf8_lossy(&o.stderr).contains("did you mean `app`?"),
-        "{o:?}"
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("not in a project's folder"), "{err}");
+    assert!(err.contains("`app`"), "{err}");
+    create_in(&e, elsewhere.path(), "app/work", "named in full");
+    // A project with no team yet is fine too: its work waits for one.
+    create_in(
+        &e,
+        elsewhere.path(),
+        "later/work",
+        "for a team not started yet",
     );
-    create_in(&e, elsewhere.path(), "app/work", "known: its team ran here");
     down(&e, "app", team);
 }
 

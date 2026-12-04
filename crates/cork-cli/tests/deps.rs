@@ -8,12 +8,12 @@ use common::*;
 #[test]
 fn after_show_list_and_dependency_results() {
     let e = Env::new();
-    let a = e.ok(&["task", "create", "work", "write the schema"]);
-    let x = e.ok(&["task", "create", "work", "flaky step"]);
+    let a = e.ok(&["task", "create", "jobs", "write the schema"]);
+    let x = e.ok(&["task", "create", "jobs", "flaky step"]);
     let b = e.ok(&[
         "task",
         "create",
-        "work",
+        "jobs",
         "use it",
         "--after",
         &format!("{a},{x}"),
@@ -48,7 +48,7 @@ fn after_show_list_and_dependency_results() {
     let x2 = e.ok(&[
         "task",
         "create",
-        "work",
+        "jobs",
         "flaky step, again",
         "--replaces",
         &x,
@@ -75,7 +75,7 @@ fn after_show_list_and_dependency_results() {
 #[test]
 fn plan_files() {
     let e = Env::new();
-    let existing = e.ok(&["task", "create", "work", "already there"]);
+    let existing = e.ok(&["task", "create", "jobs", "already there"]);
     let plan = e.home().join("plan.json");
     std::fs::write(
         &plan,
@@ -92,8 +92,8 @@ fn plan_files() {
     )
     .unwrap();
     let p = plan.to_str().unwrap();
-    let first = e.json(&["task", "create", "work", "--file", p]);
-    let again = e.json(&["task", "create", "work", "--file", p]);
+    let first = e.json(&["task", "create", "jobs", "--file", p]);
+    let again = e.json(&["task", "create", "jobs", "--file", p]);
     assert_eq!(
         first["tasks"], again["tasks"],
         "the plan's key makes resending a no-op"
@@ -110,7 +110,7 @@ fn plan_files() {
         r#"{ "tasks": [ { "key": "a", "text": "a", "after": ["b"] }, { "key": "b", "text": "b", "after": ["a"] } ] }"#,
     )
     .unwrap();
-    let out = e.run(&["task", "create", "work", "--file", p]);
+    let out = e.run(&["task", "create", "jobs", "--file", p]);
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("cycle"));
     assert_eq!(
