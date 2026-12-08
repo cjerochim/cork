@@ -2203,6 +2203,235 @@ Agents run by a team (`CORK_TASK` set) cannot start, scale or stop a team, as th
 10. `cork team up`, `scale`, `drain`, `reload` and `down` refuse under `CORK_TASK`.
 11. Machine cap: with `max_workers = 2` and two teams of 3 dummy workers each, never more than 2 tasks run at once, and a team shows as waiting. A slot is freed when its holder ends. A team below its `min`, then the longest waiting, gets the next free slot. A `max_workers` at the top of a `cork.toml` is refused.
 
+## 25. The mental model
+
+**Status (2026-12-04):** approved by Chris. This page is only the pieces and how they relate; commands and config are in 26.
+
+**Why:** the first real run (the Todo app) worked, but felt clunky. Saying which project was fiddly, the lead agent stopped without joining the work up, and whoever posted the work had nothing simple to watch. The fix is a simpler model, not more parts.
+
+**The picture:** a job site with a whiteboard. Jobs are written on the board. Tradespeople take jobs and work until each is finished or stuck. A site manager can come and go; the trades keep working. Tomorrow a different site manager reads the board and carries on.
+
+### The pieces
+
+**Board.** The one lasting place where work lives. It keeps the full record of what happened and makes no decisions. Everything else reads from it and writes to it.
+
+**Channel.** A named area of work on the board. Its first part is the project, as in `testproject/work`. Naming the channel in full is the only way to say which project: no separate project setting, no guessing from the folder you are in.
+
+**Task.** A piece of work posted to a channel. It is waiting, then in progress, then ends as done, blocked (needs a person) or failed. A task can depend on others, and waits until they are done.
+
+**Worker.** Anything that picks up a task and does it. All workers are equal. There is no special lead worker.
+
+**Lead.** A role, not a worker. Whatever tool is active (Claude in a chat, Codex, a new session tomorrow) says "I am leading this channel". Only one lead at a time. When it goes quiet the role is free, and anyone can take over by reading the channel's history.
+
+**Claim.** One pattern for "this is mine for now". A worker claims a task; a lead claims a channel. A claim lapses when its holder goes quiet, so nothing stays stuck to someone who left.
+
+**Team.** A reusable staffing recipe: which kinds of workers, how many, and spend limits. There is one default for the whole machine, and a project can set its own, in a file of the same name and shape that overrides the default. A team is started inside the project's folder, because its workers work on that folder's code. One cap on workers holds across every team on the machine.
+
+### How they fit together
+
+1. Someone, or some tool, becomes **lead** of a channel by claiming it.
+2. The lead **plans** and posts tasks to the channel, saying which depend on which.
+3. The project's **team** supplies **workers**, who claim tasks and work on them. They carry on with nobody watching, until every task is done, blocked or failed.
+4. **Joining the work up is just the last task.** It depends on all the others, so it runs once they are done, and its result is the one finished branch to review.
+5. The lead **watches** the channel and acts when needed: answers or relays questions, retries struggling tasks, resizes the team. It can leave at any time; the next lead picks up from the board.
+6. **Merging into main stays the person's call.**
+
+### What the lead may do
+
+Full control of its own channel: look, watch, plan, post, retry, answer, and resize the team. Always within the team's limits, the machine's cap and the budget. Nothing outside its channel, and never the final merge.
+
+### What this removes from today's Cork
+
+- The **lead worker**: the lead pool in teams, the lead skill an agent ran, and its long-running lead task.
+- The **`features` channel** and the "feature" task kind. A feature is just a plan of tasks in a channel.
+- **Guessing the project from the folder** when posting, and posting to a channel that belongs to no project.
+- **Project registration** left from 0.3.0 (adding and removing project folders), already replaced by teams.
+- **`teams.toml`** as a separate name: the default lives in the machine-wide `cork.toml`, the same file name and shape as a project's.
+- The **client skill** as a separate thing: it becomes the guide for whoever leads.
+- **Workers merging their dependencies by hand**, and the scatter of task branches left behind once the last task has joined them up.
+
+## 26. Commands and config, on the model of 25
+
+**Status (2026-12-04):** agreed with Chris ("go", with all five recommendations in 26.11), on top of the model he approved (25). Being built in small PRs. Ships as 0.5.0, with today's names kept as aliases for that one release.
+
+### 26.1 One shape: `cork <thing> <verb>`
+
+The things are the pieces of 25: **board, channel, task, team, skill**. The lead is not a thing; leading is a **claim on a channel**, so it uses the channel's verbs. The same verb means the same thing everywhere:
+
+| Verb | Means | On |
+| --- | --- | --- |
+| `up` / `down` / `status` / `watch` | start in the background, stop, one-line health, follow live | board, team |
+| `list` / `show` | many, one | channel, task, team, skill |
+| `claim` / `release` / `renew` | "mine for now", "not mine any more", "still mine" | task (a worker), channel (a lead) |
+| `create` / `read` / `reply` | post, read the thread, add to it | task |
+| `watch` | follow live, and exit when you are needed (26.4) | channel, task |
+
+Things are singular (`cork task list`, not `cork tasks list`). Three plain words stay outside the shape because they are about Cork itself: `cork init`, `cork --version`, `cork help`.
+
+### 26.2 Every command today, and what it becomes
+
+| Today | Becomes | Why |
+| --- | --- | --- |
+| `serve`, `serve --detach`, `serve status`, `serve stop` | `board up`, `board status`, `board down`, `board watch` | same verbs as a team |
+| `serve --import`, `export` | `board import`, `board export` | |
+| `whoami` | `board status` (shows who you are) | one place for "is it up, and who am I" |
+| `inspect` | `board open` | |
+| `token` | `board token` | |
+| `stats` | `board stats` | it reads the board's record |
+| `channels` | `channel list` (with each channel's lead and open counts) | |
+| `post` | gone (decision 3) | the board holds tasks |
+| `read`, `reply` | `task read`, `task reply` | a task is a thread |
+| `progress` | `task progress` | |
+| `wait`, `tail` | `channel watch`, `task watch` | one way to follow (26.4) |
+| `tasks <verb>` | `task <verb>` | singular |
+| `tasks run` | `task run` | |
+| `tasks escalate` | `task escalate` | the lead runs it |
+| new | `channel claim`, `channel release`, `channel renew` | leading (25) |
+| `team up/down/status/scale/drain/reload/list/match/keywords/metrics` | the same, plus `team watch` | already in the shape |
+| `workers ...` | gone | was an alias for one release (24) |
+| `projects` | `channel list` (a project is the first part of a channel) | |
+| `projects add`, `projects remove` | gone | replaced by teams in 24 |
+| `projects prune` | gone: Cork tidies by itself (26.6) | |
+| `skill`, `skill install` | `skill list`, `skill show`, `skill install` | |
+| `init` | `init` | writes `~/.config/cork/cork.toml` only |
+| `debug` | `debug`, hidden from help | |
+
+### 26.3 Saying which project
+
+Only by the channel's full name, from anywhere: `cork task create testproject/work ...`. No `--project` flag and no guessing from the folder for anything on the board. The one thing tied to a folder is `cork team up`, which runs inside the project's folder because its workers work on that code (25).
+
+Inside a project's folder, the short `work` still means `<project>/work`, as a convenience for people typing. Outside one, a short name is refused with the projects the board knows.
+
+### 26.4 Following and leading
+
+```bash
+cork channel claim testproject/work          # I lead this channel now
+cork channel watch testproject/work          # follow it; exits when I'm needed
+cork channel release testproject/work        # I'm done leading
+```
+
+- **`watch` tells the story, then gets out of the way.** It prints each change in the readable style (26.7) from the start, so joining late shows everything. It exits **0** when every task in it is settled and done, **2** when something needs a person (it prints the question and the reply line), **1** when something failed, **124** on `--timeout`. Run it again after acting; it carries on. `--forever` never exits (today's `tail`). `--json` prints one event per line.
+- **The claim follows the task claim exactly.** One holder per channel. It lasts 15 minutes and is renewed by claiming again, by `channel renew`, and continuously while the holder is watching. A second `claim` is refused while it is live; `claim --take` takes it over, and the board records who took it from whom. A claim on `testproject/work` covers channels under it, so two leads cannot overlap.
+- **Working is leading** (decided 2026-12-04, built in PR 56). Nobody has to say "lead". Posting a task or a plan to a channel nobody leads makes the poster its lead, with the same claim. Posting again, or answering a question (`task unblock`), renews it; a longer claim is never shortened. If someone else leads, the work is posted and the lead stays theirs. A worker posting from inside a task it holds never takes the lead, and an idempotent replay changes nothing. `channel claim` stays for leading before posting anything and for `--take`. (This replaces PR 44's choice that posts never renew: the board does not guess who a plain message was for, but a task or an answer is plainly the lead's work.)
+- **Who is the holder:** `--as <name>` (or `CORK_PROFILE`), as today. A tool should pass a name for its session, such as `--as "claude chris-thread"`, so the board can show who leads.
+- **Leading is never required.** Posting, claiming tasks and working never check for a lead. Workers that block @mention the lead if there is one, else whoever posted the task.
+
+`task watch <id>` is the same for one task.
+
+### 26.5 Integration, and tidying
+
+- **Cork merges dependencies for every task.** When a task that depends on others starts, its copy of the folder already has their branches merged in (each one's newest `cork/<task>/<n>`, in declared order). A branch that clashes is left out, and named in `$CORK_UNMERGED` for the worker to merge and fix. Workers no longer merge by hand.
+- **The integrate task is a convention, not a feature.** The lead skill says to end every plan with a task that depends on all the others: "merge, run the tests, fix clashes". Its branch is the finished work.
+- **Cork tidies by itself.** When a task completes and its branch is already inside another completed task's branch, its copy and branch are removed. Copies of failed and cancelled tasks are kept until their channel is settled, then removed; their branches stay. So `projects prune` goes.
+
+### 26.6 One config file: `cork.toml`
+
+The same file name and the same shape at two levels: `~/.config/cork/cork.toml` is the default for the machine, and `cork.toml` in a project's folder overrides it by name. Models and teams move into it; `models.toml` and `teams.toml` go.
+
+```toml
+# ~/.config/cork/cork.toml (cork init writes this)
+max_workers = 8                    # the machine's cap, read only from this file
+default = "mixed"                  # the team a folder gets when it names none
+
+[keywords]                         # the vocabulary tasks ask for
+docs = "Prose: READMEs, guides"
+
+[model.haiku]
+command = ["claude", "-p", "Do the Cork task in $CORK_TASK_TEXT", "--model", "haiku"]
+tier = 1
+keywords = ["docs"]
+
+[team.mixed.pool.haiku]
+model = "haiku"
+count = 2
+
+[team.mixed.pool.sonnet]
+model = "sonnet"
+count = 1
+```
+
+```toml
+# ~/code/Shop/cork.toml (optional)
+default = "todo"
+name = "shop"                      # only to override the folder's name
+
+[team.todo.pool.haiku]
+model = "haiku"
+count = 2
+max = 4
+```
+
+- **One lookup rule** for every `default`, `[model]`, `[team]` and `[keywords]` entry: the project's file first, then the files it `include`s, then the home file. First match wins. `cork team list` shows which file each came from.
+- **Pools are as today** (16.2, 24.3) minus the lead: no pool takes `features/`. `select` defaults to `"work/"` inside the team's project, and may name any channel under it.
+- **Spend limits** stay where they are: per model (`--max-budget-usd` in its command, `usage`), per team (`max_workers`), per machine (`max_workers` in home only). A project file cannot raise the machine cap.
+- **Moving from 0.4:** the first 0.5 run that finds `teams.toml` or `models.toml` and no home `cork.toml` writes one from them, says so, and leaves the old files in place, unused. The 0.3 migration (`workers.toml`, `projects.toml`) is removed.
+
+### 26.7 How every command reads
+
+The readable output agreed in the output thread, as one rule for every command: **plain output is for reading, `--json` is for machines and has every detail (and does not change).**
+
+1. A one-line **headline**: `✓` worked, `!` warning, `✗` failed, `●` running, `○` not running.
+2. A short block of **facts**, labels lined up; lists as small **tables**; paths with `~`.
+3. Internals (sockets, pids, config paths) only in `--json`.
+4. **Spinners and colour** only in a terminal; plain lines for tools, pipes and logs.
+5. Anything that runs on says **what is running and how to stop it**.
+6. Errors: `✗ what went wrong`, then one line on what to do.
+
+**`up` runs in the background by default**, for the board and a team alike: it shows progress, prints the summary with the `watch` and `down` lines, and gives the terminal back. `watch` follows live, and **Ctrl-C only stops watching**. `up --foreground` keeps today's behaviour for anyone who wants it. Example:
+
+```
+✓ todo team is up for testproject, running in the background
+
+  Folder   ~/Documents/DEVELOPMENT/BETS/CorkTestProject
+  Workers  2 of 2 (machine cap 8)
+
+  POOL     MODEL    WORKERS  TAKES
+  haiku    haiku    2        work/
+
+  Watch    cork team watch
+  Stop     cork team down
+```
+
+### 26.8 HTTP, for any tool
+
+The board's API stays under `/v1`, in the same shape: `/v1/<thing>/<id>/<verb>`.
+
+| Call | Does |
+| --- | --- |
+| `POST /v1/tasks`, `POST /v1/tasks/plan` | post a task or a plan, to a full channel |
+| `GET /v1/tasks`, `GET /v1/tasks/{id}` | list, show |
+| `POST /v1/tasks/{id}/{verb}` | claim, renew, complete, fail, block, unblock, ... as today |
+| `GET /v1/tasks/{id}/thread`, `POST /v1/tasks/{id}/reply` | read and add to a task's thread (today under `/v1/threads`) |
+| `GET /v1/channels`, `GET /v1/channels/{channel}` | channels, with lead and counts |
+| `POST /v1/channels/{channel}/claim`, `/renew`, `/release` | leading (new) |
+| `GET /v1/events/stream?channel=...` | the live story; what `watch` reads |
+| `GET /llms.txt`, `GET /skills/{name}` | how to use Cork, for any agent |
+
+So a tool needs only the board's address, a token, a channel and the lead skill.
+
+### 26.9 Skills
+
+Two, one per role:
+
+- **`worker`**: as today, minus "merge your dependencies".
+- **`lead`**: the old client skill, grown. Claim the channel; plan; post the plan to a full channel, ending with the integrate task; `channel watch` in the background; on exit 2, show the person the question and post their answer; on 1, retry one tier up (`task escalate`) or ask; on 0, report the integrate task's branch. Hand back by releasing, or just stop: the claim lapses.
+
+The old `lead` skill (for the lead agent) and `client` go; `cork skill show client` prints `lead` for one release.
+
+### 26.10 What this removes, in one list
+
+The lead pool, lead agent, its skill and the `features` channel; `kind=feature`; `projects add/remove/prune` and the 0.3 migration; `workers` as a name; `models.toml` and `teams.toml` as separate files; `wait` and `tail` as separate commands; `whoami`, `inspect`, `serve`, `export`, `token`, `stats` and `channels` as top-level commands (they move under `board` and `channel`); plural `tasks`; workers merging by hand.
+
+### 26.11 Decided with Chris (2026-12-04)
+
+Chris accepted each recommendation below.
+
+1. **`up` in the background by default**, for board and team, with `watch` and `--foreground`. *Recommend yes:* nobody feels stuck, and it is the same for both.
+2. **Old names as aliases for one release (0.5), then gone.** *Recommend yes:* scripts and Chris's notes keep working while the docs switch.
+3. **Plain posts that are not tasks** (`cork post`). *Recommend removing them:* the board holds tasks, and a task's thread is where talk goes. A note for the lead is a reply on the task it is about.
+4. **How long a lead's claim lasts when it goes quiet.** *Recommend 15 minutes,* the same default as a task's claim.
+5. **Starting a team when work is posted.** *Recommend not now:* the team is started in the project's folder by a person (25). A lead can resize a running team, not start one.
+
 ## 27. The board, redesigned (a calmer web board)
 
 **Status:** design locked with Chris on 2026-12-08, in light and dark. Not built. Built in small PRs (27.13) after Chris reviews this section. It replaces the page of 20; how the page is served, signed in and fed (20.2, 20.5–20.7) stays.

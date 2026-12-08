@@ -31,7 +31,7 @@ jobs:
       matrix:
         sync: [full, normal]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release -p cork-stress
@@ -41,7 +41,7 @@ jobs:
           ./target/release/cork-stress ${{ inputs.scenario || '' }} \
             --sync ${{ matrix.sync }} --scale ${{ inputs.scale || '1.0' }} \
             --soak-secs ${{ inputs.soak_secs || '1800' }} --strict | tee stress-${{ matrix.sync }}.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: stress-${{ matrix.sync }}
