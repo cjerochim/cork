@@ -5,6 +5,29 @@ All notable changes to Cork are listed here. The format follows [Keep a Changelo
 New sections are written by release-plz from commit prefixes (`feat:`, `fix:` and so on) and can be edited in the release pull request before it merges. See [docs/releasing.md](docs/releasing.md).
 
 ## [Unreleased]
+## [0.5.0](https://github.com/cjerochim/cork/compare/v0.4.0...v0.5.0) - 2026-12-08
+
+### Added
+
+- posting work makes you the channel's lead
+- *(cli)* one readable style for every command
+- *(cli)* readable output; team up runs in the background
+- *(projects)* Cork tidies copies and merged branches by itself
+- *(watch)* channel watch and task watch exit when someone is needed
+- *(lead)* leading a channel is a claim
+
+### Changed
+
+- *(config)* [**breaking**] one cork.toml at home and in each project
+- *(projects)* [**breaking**] a channel's first part is its project; name it in full
+- *(cli)* [**breaking**] one shape for every command, `cork <thing> <verb>`
+- *(lead)* [**breaking**] no lead worker; whoever is active leads, and copies start with their dependencies merged
+
+### Fixed
+
+- *(cli)* cork.toml move points out lost edits and lead pools
+- *(cli)* channel release says when there was nothing to release
+
 ## [0.4.0](https://github.com/cjerochim/cork/compare/v0.3.0...v0.4.0) - 2026-12-04
 
 ### Changed
