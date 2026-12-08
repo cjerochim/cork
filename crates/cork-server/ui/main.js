@@ -1,8 +1,9 @@
-// Wires the page together (HANDOFF 20): sign in, replay the log, follow
-// the stream, and redraw from state. The page only reads.
+// Wires the page together (HANDOFF 20, 27): sign in, replay the log, follow
+// the stream, and redraw from state and the address. The page only reads.
 
 import { empty, apply, short } from './state.js';
-import { columns, list, LIST_FIELDS, timeline, SPANS, closed, pools, projects, channels, card, colour, sentence, startOfDay, reverse } from './columns.js';
+import { columns, list, LIST_FIELDS, timeline, SPANS, card, colour, sentence, startOfDay, reverse } from './columns.js';
+import { parse, href, tree, needsYou, workersBusy, scope, crumbs } from './places.js';
 import { render, gate, bind, highlight, tick } from './render.js';
 
 const API = '/v1';
@@ -15,11 +16,7 @@ const remember = (k, v) => { try { v ? store?.setItem(k, v) : store?.removeItem(
 let s = empty();
 let ui = {
   theme: remembered('cork.theme'), // null follows the OS (20.3)
-  panel: null, // { kind: 'task', id } | { kind: 'closed', state } | { kind: 'events' | 'workers' | 'cost' }
-  pool: null,
-  channel: null,
-  project: null, // a project's name: every view shows only its tasks (23)
-  hideDone: remembered('cork.hideDone') === '1',
+  place: parse(location.hash), // where you are (27.3): the address is the only source
   view: remembered('cork.view') || 'board', // 'board' | 'list' | 'timeline'
   span: remembered('cork.span'), // a SPANS key; null is the default
   sort: remembered('cork.sort'), // a LIST_FIELDS key; null is the default
@@ -47,7 +44,8 @@ async function api(path, opts = {}) {
 async function signIn() {
   const m = /(?:^|[#&])code=([0-9a-f]+)/.exec(location.hash);
   if (!m) return;
-  history.replaceState(null, '', location.pathname); // the code is spent either way
+  history.replaceState(null, '', location.pathname + '#/'); // the code is spent either way
+  ui = { ...ui, place: parse('#/') };
   const r = await fetch(API + '/sessions/redeem', {
     method: 'POST',
     credentials: 'same-origin',
@@ -115,23 +113,25 @@ function signedOut(title) {
 // The view model: everything render() draws, derived from state and ui.
 function model() {
   const t = now();
-  const view = { now: t, dayStart: startOfDay(t), pool: ui.pool, channel: ui.channel, project: ui.project, hideDone: ui.hideDone, sort: ui.sort, span: ui.span };
+  const here = scope(s, ui.place);
+  const view = { now: t, dayStart: startOfDay(t), channel: here.channel, project: here.project, sort: ui.sort, span: ui.span };
   const rev = reverse(s);
   const busy = new Set();
   for (const x of s.tasks.values()) if (x.state === 'claimed' && x.claim) busy.add(x.claim.profile);
   const dark = ui.theme ? ui.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+  // Until a task and Workers have their own pages (27.13), they open as the panel.
+  const panel = ui.place.place === 'task' ? { kind: 'task', id: ui.place.id }
+    : ui.place.place === 'workers' ? { kind: 'workers' } : null;
   return {
-    ui, now: t, dark, live, liveText, stats, hover,
+    ui: { ...ui, panel }, now: t, dark, live, liveText, stats, hover,
+    place: ui.place, scope: here, href,
+    tree: tree(s), needsYou: needsYou(s), workersBusy: workersBusy(s), crumbs: crumbs(s, ui.place),
     board: who?.board, head: s.head,
     columns: ui.view === 'board' ? columns(s, view) : [],
     list: ui.view === 'list' ? list(s, view) : [],
     fields: LIST_FIELDS,
     timeline: ui.view === 'timeline' ? timeline(s, view) : null,
     spans: SPANS,
-    closed: closed(s, view),
-    pools: pools(s),
-    projects: projects(s),
-    channels: channels(s, ui.project),
     workers: s.workers,
     busy,
     // A task's root message arrives just before its TaskCreated: show one line, not two.
@@ -158,22 +158,15 @@ function draw() {
 // What each action does to the ui state. Nothing else changes it.
 function dispatch(a) {
   switch (a.type) {
-    case 'open': ui = { ...ui, panel: { kind: 'task', id: a.id } }; break;
-    case 'close': ui = { ...ui, panel: null }; break;
-    case 'closed': ui = { ...ui, panel: { kind: 'closed', state: a.state } }; break;
-    case 'page': ui = { ...ui, panel: a.page === 'board' ? null : { kind: a.page } };
-      if (a.page === 'cost') refreshStats();
-      break;
-    case 'pool': ui = { ...ui, pool: ui.pool === a.pool ? null : a.pool }; break;
-    case 'filter-pool': ui = { ...ui, pool: a.value }; break;
-    case 'filter-channel': ui = { ...ui, channel: a.value }; break;
-    // Choosing a project clears a channel from another project.
-    case 'project': {
-      const p = ui.project === a.project ? null : a.project;
-      ui = { ...ui, project: p, channel: p && ui.channel && !ui.channel.startsWith(p + '/') ? null : ui.channel };
-      break;
+    // Places change only through the address, so back and reload agree.
+    case 'open': location.hash = href({ place: 'task', id: a.id }); return;
+    case 'close': {
+      if (ui.place.place !== 'task' && ui.place.place !== 'workers') return;
+      const { project, channel } = scope(s, ui.place);
+      location.hash = href(channel ? { place: 'channel', project, channel } : { place: 'all' });
+      return;
     }
-    case 'hide-done': ui = { ...ui, hideDone: !ui.hideDone }; remember('cork.hideDone', ui.hideDone ? '1' : null); break;
+    case 'route': ui = { ...ui, place: parse(location.hash) }; break;
     case 'view': ui = { ...ui, view: a.page }; remember('cork.view', a.page === 'board' ? null : a.page); break;
     case 'span': ui = { ...ui, span: a.page }; remember('cork.span', a.page); break;
     case 'sort': ui = { ...ui, sort: a.page }; remember('cork.sort', a.page); break;
@@ -198,6 +191,7 @@ function dispatch(a) {
 
 async function main() {
   bind(dispatch);
+  addEventListener('hashchange', () => dispatch({ type: 'route' }));
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', draw);
   try {
     await signIn();

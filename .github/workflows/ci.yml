@@ -19,4 +19,4 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       # The board page's fold and column rules (HANDOFF 20.9). No npm.
-      - run: node --test crates/cork-server/ui/test/fold.test.js
+      - run: node --test crates/cork-server/ui/test/*.test.js

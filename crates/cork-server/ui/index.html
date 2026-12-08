@@ -9,23 +9,22 @@
 <script type="module" src="main.js"></script>
 </head>
 <body>
+<div class="frame">
 <div class="app" id="app">
-  <aside class="side">
-    <div class="brand"><span class="logo" aria-hidden="true">c</span><span class="name" id="board-name">cork</span><span class="live" id="live"><span class="dot"></span><span id="live-text">connecting</span></span></div>
-    <nav class="nav" id="nav" aria-label="Pages"></nav>
-    <div class="label">Projects</div>
-    <div id="projects" class="pools"></div>
-    <div class="label">Pools</div>
-    <div id="pools" class="pools"></div>
-    <div class="label">Closed</div>
-    <div id="closed" class="closed"></div>
-    <div class="spend" id="spend"></div>
+  <aside class="side" aria-label="Places">
+    <div class="brand"><span class="logo" aria-hidden="true" id="logo"></span><span class="name" id="board-name">cork</span></div>
+    <button class="find" id="find" disabled title="Find arrives in a later version"><span id="find-icon"></span><span class="grow">Find a task</span><kbd>⌘K</kbd></button>
+    <nav class="menu" id="menu"></nav>
+    <div class="cap">Projects</div>
+    <nav class="tree" id="tree"></nav>
+    <div class="live" id="live"><span class="dot"></span><span id="live-text">Connecting</span></div>
   </aside>
   <main class="main">
     <header class="top">
-      <span class="crumb">Boards</span><span class="slash">/</span><span class="crumb strong" id="crumb-board">main</span>
+      <nav class="crumbs" id="crumbs" aria-label="Breadcrumb"></nav>
+      <span class="grow"></span>
+      <span class="sum" id="sum"></span>
       <span class="seg" role="tablist" aria-label="View" id="views"></span>
-      <span class="filters" id="filters"></span>
       <button class="icon-btn" id="theme" aria-label="Switch theme"></button>
     </header>
     <section class="board" id="board" aria-label="Tasks by state"></section>
@@ -33,9 +32,10 @@
   </main>
   <aside class="panel" id="panel" hidden aria-label="Details"></aside>
 </div>
+</div>
 <div class="gate" id="gate" hidden>
   <div class="gate-card">
-    <span class="logo big" aria-hidden="true">c</span>
+    <span class="logo big" aria-hidden="true" id="gate-logo"></span>
     <h1 id="gate-title">Not signed in</h1>
     <p id="gate-text">Run <code>cork inspect</code> to open the board.</p>
   </div>

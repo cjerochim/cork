@@ -32,6 +32,19 @@ const NAV_ICONS = {
   copy: '<rect x="4.5" y="4.5" width="7" height="7" rx="1.5"/><path d="M9.5 4.5V3.5a1 1 0 0 0-1-1h-5a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1h1"/>',
   check: '<path d="M3 7.4l2.6 2.6L11 4.6"/>',
 };
+// 16px outline icons on a 24 grid (27.4).
+const OUT = {
+  home: '<path d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6h-6v6H5a1 1 0 0 1-1-1z"/>',
+  users: '<circle cx="9" cy="8" r="3.5"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6M16 4.5a3.5 3.5 0 0 1 0 7M18 14c2 .6 3 2.6 3 6"/>',
+  hash: '<path d="M5 9h14M5 15h14M10 4l-2 16M16 4l-2 16"/>',
+  box: '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>',
+  chev: '<path d="M9 6l6 6-6 6"/>',
+  logo: '<rect x="3" y="4" width="5" height="16" rx="1.5"/><rect x="10" y="4" width="5" height="11" rx="1.5"/><rect x="17" y="4" width="4" height="7" rx="1.5"/>',
+};
+export const out = (k, size = 16, w = 1.8) =>
+  `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${OUT[k]}</svg>`;
+
 const line = (k, size = 14) =>
   `<svg width="${size}" height="${size}" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true">${NAV_ICONS[k]}</svg>`;
 
@@ -182,63 +195,45 @@ function place(root) {
   for (const el of root.querySelectorAll('[data-w]')) el.style.width = el.dataset.w + '%';
 }
 
-function nav(m) {
-  const items = [['board', 'Board'], ['events', 'Events'], ['workers', 'Workers'], ['cost', 'Cost']];
-  const open = m.ui.panel?.kind;
-  return items
-    .map(([k, label]) => {
-      const on = k === 'board' ? !open || open === 'task' || open === 'closed' : open === k;
-      return `<button class="${on ? 'on' : ''}" data-act="page" data-page="${k}">${line(k)}${label}</button>`;
-    })
-    .join('');
+// The sidebar's top: All projects with its red count, and Workers (27.3).
+function menu(m) {
+  const at = m.place.place;
+  const need = m.needsYou ? `<span class="badge" title="${m.needsYou} need you">${m.needsYou}</span>` : '';
+  const w = m.workersBusy.total ? `<span class="end">${m.workersBusy.busy} of ${m.workersBusy.total}</span>` : '';
+  return `<a class="item${at === 'all' ? ' on' : ''}" href="${m.href({ place: 'all' })}">${out('home')}<span class="grow">All projects</span>${need}</a>
+<a class="item${at === 'workers' ? ' on' : ''}" href="${m.href({ place: 'workers' })}">${out('users')}<span class="grow">Workers</span>${w}</a>`;
 }
 
-function pools(m) {
-  if (!m.pools.length) return '<div class="row muted">No pools yet. Run <code>cork workers up</code></div>';
-  return m.pools
-    .map((p) => {
-      const on = p.pool && m.ui.pool === p.pool ? ' on' : '';
-      const act = p.pool ? `data-act="pool" data-pool="${h(p.pool)}"` : 'disabled';
-      const end = p.state === 'offline' ? 'offline' : p.state === 'paused' ? 'paused' : `${p.busy}/${p.total} busy`;
-      const cls = p.state === 'offline' ? ' off' : p.state === 'paused' ? ' paused' : '';
-      return `<button class="row${on}${cls}" ${act} title="${p.state === 'offline' ? 'Its fleet is not running' : p.state === 'paused' ? 'Paused after a crash loop' : ''}"><span class="sw ${m.colour(p.pool)}"></span>${h(p.name)}<span class="end">${end}</span></button>`;
-    })
-    .join('');
+// Each project, its channels nested under it (27.3).
+function tree(m) {
+  if (!m.tree.length) return '<div class="item muted">No projects yet. Run <code>cork team up</code> in a project\'s folder</div>';
+  const here = m.scope;
+  return m.tree.map((p) => {
+    const head = p.name === null
+      ? '<div class="item sub">Other channels</div>'
+      : `<a class="item${m.place.place === 'project' && here.project === p.name ? ' on' : ''}" href="${m.href({ place: 'project', project: p.name })}">${out('box')}<span class="grow">${h(p.name)}</span></a>`;
+    const chans = p.channels.map((c) => {
+      const on = (m.place.place === 'channel' || m.place.place === 'task') && here.channel === c.channel;
+      const dot = c.needs ? '<span class="dot-red" title="Needs you"></span>' : '';
+      return `<a class="item nest${on ? ' on' : ''}" href="${m.href({ place: 'channel', project: p.name, channel: c.channel })}">${out('hash', 15)}<span class="grow">${h(c.name)}</span>${dot}<span class="end">${c.open || ''}</span></a>`;
+    }).join('');
+    return head + chans;
+  }).join('');
 }
 
-function projects(m) {
-  if (!m.projects.length) return '<div class="row muted">No projects yet. Run <code>cork team up</code> in a project\'s folder</div>';
-  return m.projects
-    .map((p) => {
-      const on = m.ui.project === p.name ? ' on' : '';
-      const count = p.blocked ? `<span class="need">${p.blocked} need you</span>` : p.open ? `${p.open} open` : '';
-      const team = p.team ? `${h(p.team)}, ${p.workers} ${p.workers === 1 ? 'worker' : 'workers'}` : 'no team running';
-      const tip = p.team ? `Team ${h(p.team)} is working on ${h(p.name)}` : `Start a team in ${h(p.name)}'s folder with cork team up`;
-      return `<button class="row${on}" data-act="project" data-project="${h(p.name)}" aria-pressed="${!!on}" title="${tip}"><span class="sw ${m.colour(p.name)}"></span>${h(p.name)}<span class="end">${count}${count ? ' · ' : ''}<span class="team${p.team ? '' : ' off'}">${team}</span></span></button>`;
-    })
-    .join('');
+// Where you are, each step a link up the tree.
+function crumbs(m) {
+  return m.crumbs.map((c, i) => {
+    const last = i === m.crumbs.length - 1;
+    return (i ? `<span class="sep">${out('chev', 14)}</span>` : '') +
+      (last ? `<span class="here">${h(c.label)}</span>` : `<a href="${m.href(c.to)}">${h(c.label)}</a>`);
+  }).join('');
 }
 
-function closed(m) {
-  return m.closed
-    .map((c) => `<button class="row" data-act="closed" data-state="${c.key}">${icon(c.state)}${c.title}<span class="end">${c.count}</span></button>`)
-    .join('');
-}
-
-function spend(m) {
+// "· $5.40 today", from /v1/stats as in 20.7.
+function sum(m) {
   const t = m.stats?.total;
-  if (!t) return '<div class="k">Spent today</div><div class="v num">–</div>';
-  const per = t.cost_per_success == null ? 'no finished tasks yet' : `${money(t.cost_per_success)} per finished task`;
-  return `<div class="k">Spent today</div><div class="v num">${money(t.usage.cost_usd)}</div><div class="s">${per}</div>`;
-}
-
-function filters(m) {
-  const opt = (v, label, cur) => `<option value="${h(v)}"${v === cur ? ' selected' : ''}>${h(label)}</option>`;
-  const poolOpts = [opt('', 'Pool: all', m.ui.pool || ''), ...m.pools.filter((p) => p.pool).map((p) => opt(p.pool, `Pool: ${p.pool}`, m.ui.pool))].join('');
-  const chOpts = [opt('', 'Channel: all', m.ui.channel || ''), ...m.channels.map((c) => opt(c, `Channel: ${c}`, m.ui.channel))].join('');
-  return `<select class="chip-btn${m.ui.pool ? ' on' : ''}" data-act="filter-pool" aria-label="Pool">${poolOpts}</select>
-<select class="chip-btn${m.ui.channel ? ' on' : ''}" data-act="filter-channel" aria-label="Channel">${chOpts}</select>
-<button class="chip-btn${m.ui.hideDone ? ' on' : ''}" data-act="hide-done" aria-pressed="${!!m.ui.hideDone}">Hide done</button>`;
+  return t ? `${money(t.usage.cost_usd)} today` : '';
 }
 
 function strip(m) {
@@ -289,39 +284,12 @@ ${c.waits_for.length ? `<h3>Waits for</h3><div class="list">${c.waits_for.map((i
 ${c.waited_by.length ? `<h3>Waited on by</h3><div class="list">${c.waited_by.map((id) => taskLink(m, id)).join('')}</div>` : ''}
 <h3>History</h3><div class="hist">${hist}</div>`;
   }
-  if (p.kind === 'closed') {
-    const c = m.closed.find((x) => x.key === p.state);
-    const rows = c.tasks.slice(0, 200).map((t) => taskLink(m, t.id)).join('') || '<p class="muted">None.</p>';
-    return `${head('Closed')}<h2>${c.title} · ${c.count}</h2><div class="list">${rows}</div>`;
-  }
-  if (p.kind === 'events') {
-    const rows = m.recent.slice().reverse()
-      .map((e) => `<div><span class="pos">#${e.position}</span><span><b>${h(e.words.who)}</b> ${h(e.words.text)}</span><span class="when">${ago(e.at, m.now)}</span></div>`)
-      .join('');
-    return `${head('Events')}<h2>Latest events</h2><div class="hist">${rows || '<p class="muted">None yet.</p>'}</div>`;
-  }
   if (p.kind === 'workers') {
     const busy = m.busy;
     const rows = [...m.workers.values()].sort((a, b) => a.profile.localeCompare(b.profile))
       .map((w) => `<div class="row"><span class="av ${m.colour(w.pool)}">${h(initials(w.profile))}</span>${h(w.profile)}<span class="end">${h(w.pool || 'pool unknown')}${w.model ? ' · ' + h(w.model) : ''}${busy.has(w.profile) ? ' · busy' : ''}</span></div>`)
       .join('');
     return `${head('Workers')}<h2>Workers seen</h2><div class="list">${rows || '<p class="muted">None yet.</p>'}</div>`;
-  }
-  if (p.kind === 'cost') {
-    const s = m.stats;
-    if (!s) return `${head('Cost')}<h2>Today</h2><p class="muted">Loading…</p>`;
-    const rows = s.groups
-      .map((g) => `<div class="row"><span class="sw ${m.colour(g.key)}"></span>${h(g.key)}<span class="end">${money(g.usage.cost_usd)} · ${g.completed} done</span></div>`)
-      .join('');
-    return `${head('Cost')}<h2>Today · ${money(s.total.usage.cost_usd)}</h2>
-${kv([
-      ['Finished', String(s.total.completed)],
-      ['Per finished', money(s.total.cost_per_success)],
-      ['Failed', String(s.total.failed)],
-      ['Unknown', `${s.total.usage.unknown} attempts with no usage`],
-    ])}
-<h3>By pool</h3><div class="list">${rows || '<p class="muted">No usage yet.</p>'}</div>
-<p class="muted">The same numbers as <code>cork stats --since today</code>.</p>`;
   }
   return '';
 }
@@ -338,18 +306,17 @@ const still = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 export function render(m) {
   document.documentElement.dataset.theme = m.ui.theme || '';
   set('theme', line(m.dark ? 'sun' : 'moon'));
+  set('logo', out('logo', 15, 2.2));
+  set('find-icon', out('search', 15));
   $('board-name').textContent = m.board || 'cork';
-  $('crumb-board').textContent = m.board || 'main';
-  document.title = `${m.board || 'cork'} · Cork board`;
+  document.title = `${m.crumbs.at(-1).label} · ${m.board || 'cork'}`;
   const live = $('live');
   live.className = 'live ' + (m.live ? 'on' : 'off');
-  $('live-text').textContent = m.live ? 'live' : m.liveText;
-  set('nav', nav(m));
-  set('projects', projects(m));
-  set('pools', pools(m));
-  set('closed', closed(m));
-  set('spend', spend(m));
-  set('filters', filters(m));
+  $('live-text').textContent = m.live ? 'Live' : m.liveText[0].toUpperCase() + m.liveText.slice(1);
+  set('menu', menu(m));
+  set('tree', tree(m));
+  set('crumbs', crumbs(m));
+  set('sum', sum(m));
   set('views', views(m));
 
   const board = $('board');
@@ -447,6 +414,7 @@ async function copy(el) {
 
 export function gate(title, text) {
   $('gate').hidden = !title;
+  $('gate-logo').innerHTML = out('logo', 22, 2.2);
   if (title) {
     $('gate-title').textContent = title;
     $('gate-text').innerHTML = text;
