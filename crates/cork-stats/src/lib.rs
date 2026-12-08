@@ -1,4 +1,4 @@
-//! `cork stats` (HANDOFF 18): metrics derived by replaying the event log.
+//! `cork board stats` (HANDOFF 18): metrics derived by replaying the event log.
 //!
 //! Two kinds of data, kept apart:
 //!
@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub type Millis = i64;
 
-/// The label on a retry made by `cork tasks escalate` (16.7).
+/// The label on a retry made by `cork task escalate` (16.7).
 pub const RETRY_OF: &str = "retry_of";
 /// The label children of a feature carry (17).
 pub const PARENT: &str = "parent";
@@ -78,7 +78,7 @@ impl std::fmt::Display for By {
     }
 }
 
-/// Dollars per million tokens, from `models.toml` (18.2).
+/// Dollars per million tokens, from the models' `price` (18.2).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Price {
     pub input: f64,
@@ -950,13 +950,21 @@ fn table(head: Vec<String>, rows: Vec<Vec<String>>) -> String {
             .trim_end()
             .to_string()
     };
-    let mut out = line(&head);
-    out.push('\n');
+    let head: Vec<String> = head.iter().map(|h| h.to_uppercase()).collect();
+    let mut out = format!("  {}\n", line(&head));
     for r in &rows {
-        out.push_str(&line(r));
-        out.push('\n');
+        out.push_str(&format!("  {}\n", line(r)));
     }
     out
+}
+
+/// "1 attempt", "2 attempts".
+fn plural(n: u64, what: &str) -> String {
+    if n == 1 {
+        format!("1 {what}")
+    } else {
+        format!("{n} {what}s")
+    }
 }
 
 /// The report as text tables.
@@ -969,9 +977,14 @@ pub fn render_text(r: &Report) -> String {
     }
     let mut out = table(head, rows);
     if r.total.cost_incomplete || r.total.usage.unknown > 0 {
+        let u = &r.total.usage;
+        let what = match (u.unknown, u.cost_unknown) {
+            (0, c) => format!("{} reported no cost", plural(c, "attempt")),
+            (n, 0) => format!("{} reported no usage", plural(n, "attempt")),
+            (n, c) => format!("{} reported no usage and {c} no cost", plural(n, "attempt")),
+        };
         out.push_str(&format!(
-            "? {} attempts have unknown usage (no usage reply, such as a wrapper killed with kill -9) and {} have no cost; costs shown are a lower bound\n",
-            r.total.usage.unknown, r.total.usage.cost_unknown
+            "\n! {what}, so costs marked ? are a lower bound\n  A worker killed with kill -9 sends no usage.\n"
         ));
     }
     if !r.total.usage.cost_sources.is_empty() {
@@ -984,7 +997,7 @@ pub fn render_text(r: &Report) -> String {
                 format!(
                     "{v} from {}",
                     if k == "price" {
-                        "models.toml prices"
+                        "the model prices"
                     } else {
                         "the agent"
                     }
@@ -992,14 +1005,14 @@ pub fn render_text(r: &Report) -> String {
             })
             .collect();
         out.push_str(&format!(
-            "cost of {} attempts: {}. Estimates; the real bill is the provider's.\n",
-            r.total.usage.cost_sources.values().sum::<u64>(),
+            "\n  Costs are estimates for {}: {}. The real bill is the provider's.\n",
+            plural(r.total.usage.cost_sources.values().sum::<u64>(), "attempt"),
             src.join(", ")
         ));
     }
     if !r.finished_by.is_empty() {
         out.push_str(&format!(
-            "\ncost per successful task, by the {} it started on and the model that finished it\n",
+            "\nCost per finished task, by the {} it started on and the model that finished it\n",
             r.by
         ));
         let rows = r
@@ -1025,11 +1038,11 @@ pub fn render_text(r: &Report) -> String {
         ));
     }
     out.push_str(&format!(
-        "\nqueue: peak {} ready, mean {:.2}, {} ready at the end\n",
+        "\nQueue  peak {} ready, mean {:.2}, {} ready at the end\n",
         r.queue.peak, r.queue.mean, r.queue.last
     ));
     if let Some(reasons) = &r.reasons {
-        out.push_str("\nfailure reasons\n");
+        out.push_str("\nWhy tasks failed\n");
         if reasons.is_empty() {
             out.push_str("  none\n");
         }

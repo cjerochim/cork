@@ -1,12 +1,12 @@
 //! Projects (HANDOFF 23, 24): a project is a folder, and the first part of
-//! a channel (`shop/features`, `shop/work`). Nothing is registered (24): a
+//! a channel (`shop/work`). Nothing is registered (24): a
 //! folder is known as a project when it has a `cork.toml`, or when a team
 //! was started in it on this machine. The wrapper runs each task of a
 //! project in its own copy of the folder: a git worktree under
 //! `<home>/worktrees`.
 
 use cork_client::{Client, ClientError};
-use cork_core::channel::{FEATURES, RESERVED_PROJECTS, WORK, project_of};
+use cork_core::channel::{RESERVED_PROJECTS, WORK, project_of};
 use cork_fleet::team::PROJECT_FILE;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -247,56 +247,43 @@ pub async fn board_projects(client: &Client) -> Vec<String> {
     out
 }
 
-fn closest<'a>(w: &str, names: &'a [String]) -> Option<&'a str> {
-    let (d, best) = names
-        .iter()
-        .map(|k| (cork_fleet::catalog::edit_distance(w, k), k.as_str()))
-        .min()?;
-    (d <= (w.chars().count() / 3).max(2)).then_some(best)
-}
-
-/// The channel a new task goes to (24.9). Inside a project, `features` and
-/// `work` (and channels under them) are short for that project's. A
-/// channel shaped like `<p>/features` or `<p>/work` must name a project the
-/// board or this machine knows. Returns the channel, and whether it was
-/// filled in.
-pub async fn resolve_channel(
+/// A channel as typed, in full (26.3). A channel is named in full from
+/// anywhere: `shop/work`. Inside a project's folder, the short `work` (and
+/// channels under it) means that project's. Outside one, a short name is
+/// refused, with the projects the board knows. Returns the channel, and
+/// whether it was filled in.
+pub async fn full_channel(
     home: &Path,
     client: &Client,
     channel: &str,
 ) -> Result<(String, bool), ClientError> {
     let ch = channel.trim().trim_matches('/');
-    let first = ch.split('/').next().unwrap_or("");
-    if first == FEATURES || first == WORK {
-        if let Some(h) = here(home)? {
-            check_same_name(home, &h)?;
-            return Ok((format!("{}/{ch}", h.name), true));
-        }
+    if ch.split('/').next() != Some(WORK) {
         return Ok((ch.to_string(), false));
     }
-    if let Some(name) = project_of(ch) {
-        let recs = records(home);
-        if recs.contains_key(name) || here(home)?.is_some_and(|h| h.name == name) {
-            return Ok((ch.to_string(), false));
-        }
-        let mut names = board_projects(client).await;
-        if names.iter().any(|n| n == name) {
-            return Ok((ch.to_string(), false));
-        }
-        names.extend(recs.into_keys());
-        names.sort();
-        names.dedup();
-        let hint = match closest(name, &names) {
-            Some(c) => format!("; did you mean `{c}`?"),
-            None if names.is_empty() => String::new(),
-            None => format!("; the projects are {}", names.join(", ")),
-        };
-        return Err(usage(format!(
-            "`{ch}` is for project `{name}`, which has no cards and no team{hint} \
-             Post its first card from inside its folder, or start its team there with `cork team up`."
-        )));
+    if let Some(h) = here(home)? {
+        check_same_name(home, &h)?;
+        return Ok((format!("{}/{ch}", h.name), true));
     }
-    Ok((ch.to_string(), false))
+    let mut names = board_projects(client).await;
+    names.extend(records(home).into_keys());
+    names.sort();
+    names.dedup();
+    let known = match names.first() {
+        None => "The board knows no projects yet.".to_string(),
+        Some(first) => format!(
+            "The board knows {}; for example `{first}/{ch}`.",
+            names
+                .iter()
+                .map(|n| format!("`{n}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    };
+    Err(usage(format!(
+        "`{ch}` is short for a project's channel, and you are not in a project's folder. \
+         Name the channel in full, starting with its project. {known}"
+    )))
 }
 
 /// Where a task's agent works: its own copy of the project folder.
@@ -306,6 +293,9 @@ pub struct Place {
     pub folder: PathBuf,
     /// Where the agent starts: inside the copy.
     pub cwd: PathBuf,
+    /// Branches of the tasks this one waited on that clashed, so Cork left
+    /// them for the agent to merge (26.5). Handed over as `$CORK_UNMERGED`.
+    pub unmerged: Vec<String>,
 }
 
 /// The folder a task's agent works from (24.7): the team's, when a team
@@ -323,7 +313,7 @@ pub fn project_for(
     if let Some((p, f)) = given {
         if p != name {
             return Err(format!(
-                "this task is for project `{name}`, but the team that took it works on `{p}`"
+                "it is for project `{name}`, but the team that took it works on `{p}`"
             ));
         }
         return Ok(Some((name.to_string(), f.to_path_buf())));
@@ -331,8 +321,8 @@ pub fn project_for(
     match here(home).map_err(|e| e.message.clone())? {
         Some(h) if h.name == name => Ok(Some((h.name, h.root))),
         _ => Err(format!(
-            "this task is for project `{name}`, and it was run outside that project's folder. \
-             Run it from the folder, or start the project's team there with `cork team up`, then unblock this task."
+            "it is for project `{name}` and was run outside that project's folder; \
+             run it from the folder, or start the project's team there with `cork team up`, then unblock it"
         )),
     }
 }
@@ -340,12 +330,17 @@ pub fn project_for(
 /// Make the task's copy of the project folder (23.7), and say where the
 /// agent starts. A folder that is not in a git repo gets `git init` and a
 /// first commit, `cork: starting point`, the first time.
+///
+/// A new copy starts with the work of the tasks this one waited on: each
+/// one's newest branch, `cork/<dep>/<n>`, is merged in, in order (26.5). One
+/// that clashes is left out and named in [`Place::unmerged`], for the agent.
 pub fn prepare(
     home: &Path,
     project: &str,
     folder: &Path,
     task: &str,
     attempt: u32,
+    deps: &[String],
 ) -> Result<Place, String> {
     if !folder.is_dir() {
         return Err(format!(
@@ -386,6 +381,7 @@ pub fn prepare(
     }
     let copy = base.join(format!("{task}-{attempt}"));
     let branch = format!("cork/{task}/{attempt}");
+    let mut unmerged = vec![];
     if !copy.exists() {
         let copy_s = copy.to_string_lossy().into_owned();
         let has_branch = git_out(
@@ -405,6 +401,7 @@ pub fn prepare(
                 &top,
                 &["worktree", "add", "-q", "-b", &branch, &copy_s, "HEAD"],
             )?;
+            unmerged = merge_dependencies(&top, &base, &copy, deps)?;
         }
     }
     let rel = folder.strip_prefix(&top).unwrap_or(Path::new(""));
@@ -412,7 +409,156 @@ pub fn prepare(
         project: project.to_string(),
         folder: folder.clone(),
         cwd: copy.join(rel),
+        unmerged,
     })
+}
+
+/// The newest branch a task made in this repo: `cork/<task>/<n>` with the
+/// highest `n`. The attempt that completed is the last one.
+fn newest_branch(top: &Path, task: &str) -> Option<String> {
+    let list = git_out(
+        top,
+        &[
+            "for-each-ref",
+            "--format=%(refname:short)",
+            &format!("refs/heads/cork/{task}/"),
+        ],
+    )
+    .ok()?;
+    list.lines()
+        .filter_map(|b| Some((b.rsplit('/').next()?.parse::<u32>().ok()?, b)))
+        .max()
+        .map(|(_, b)| b.to_string())
+}
+
+/// The branch that holds a task's work: its newest own branch, or, once
+/// Cork tidied that away (26.5), the branch it was found inside.
+fn branch_with(top: &Path, base: &Path, task: &str) -> Option<String> {
+    let tidied = tidied(base);
+    let mut task = task.to_string();
+    for _ in 0..64 {
+        if let Some(b) = newest_branch(top, &task) {
+            return Some(b);
+        }
+        task = tidied.get(&task)?.clone();
+    }
+    None
+}
+
+/// Where tidied tasks' work went: `<task> <task whose branch holds it>`.
+const TIDIED: &str = ".tidied";
+
+fn tidied(base: &Path) -> BTreeMap<String, String> {
+    std::fs::read_to_string(base.join(TIDIED))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split_once(' '))
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect()
+}
+
+/// A settled task, as tidying sees it.
+pub struct Settled {
+    pub id: String,
+    pub completed: bool,
+}
+
+/// Tidy a project after one of its channels has settled (26.5): remove the
+/// copies of its tasks, and the branch of each completed task whose work is
+/// already inside another completed task's branch. Branches of failed and
+/// canceled tasks stay. Returns what it removed, for the log.
+pub fn tidy(home: &Path, project: &str, folder: &Path, tasks: &[Settled]) -> Vec<String> {
+    let base = home.join("worktrees").join(project);
+    let Ok(_lock) = Lock::take(&base.join(".lock")) else {
+        return vec![];
+    };
+    let mut done = vec![];
+    let ids: std::collections::HashSet<&str> = tasks.iter().map(|t| t.id.as_str()).collect();
+    for c in copies(home) {
+        if c.path.parent() == Some(base.as_path())
+            && ids.contains(c.task.as_str())
+            && remove_copy(&c).is_ok()
+        {
+            done.push(format!("removed {}", c.path.display()));
+        }
+    }
+    let Ok(top) = git_out(folder, &["rev-parse", "--show-toplevel"]) else {
+        return done;
+    };
+    let top = PathBuf::from(top);
+    let mut branches: Vec<(String, String)> = tasks
+        .iter()
+        .filter(|t| t.completed)
+        .filter_map(|t| Some((t.id.clone(), newest_branch(&top, &t.id)?)))
+        .collect();
+    let mut i = 0;
+    while i < branches.len() {
+        let (task, b) = branches[i].clone();
+        let inside = branches.iter().find(|(u, ub)| {
+            u != &task && git(&top, &["merge-base", "--is-ancestor", &b, ub]).is_ok()
+        });
+        match inside {
+            Some((u, _)) => {
+                let u = u.clone();
+                if git(&top, &["branch", "-q", "-D", &b]).is_ok() {
+                    let line = format!("{task} {u}\n");
+                    let _ = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(base.join(TIDIED))
+                        .and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
+                    done.push(format!(
+                        "deleted {b}, which is inside {}",
+                        branches
+                            .iter()
+                            .find(|(x, _)| *x == u)
+                            .map(|(_, ub)| ub.as_str())
+                            .unwrap_or("")
+                    ));
+                }
+                branches.remove(i);
+            }
+            None => i += 1,
+        }
+    }
+    done
+}
+
+/// Merge each dependency's newest branch into a fresh copy, in order. A
+/// clash is undone and its branch returned, for the agent to merge.
+fn merge_dependencies(
+    top: &Path,
+    base: &Path,
+    copy: &Path,
+    deps: &[String],
+) -> Result<Vec<String>, String> {
+    let mut unmerged = vec![];
+    for dep in deps {
+        let Some(b) = branch_with(top, base, dep) else {
+            continue;
+        };
+        let merged = git(
+            copy,
+            &[
+                "-c",
+                "user.name=Cork",
+                "-c",
+                "user.email=cork@localhost",
+                "merge",
+                "-q",
+                "--no-edit",
+                "--no-verify",
+                "-m",
+                &format!("cork: merge {b}"),
+                &b,
+            ],
+        );
+        if merged.is_err() {
+            let _ = git(copy, &["merge", "--abort"]);
+            unmerged.push(b);
+        }
+    }
+    Ok(unmerged)
 }
 
 fn git(dir: &Path, args: &[&str]) -> Result<(), String> {
@@ -534,25 +680,6 @@ pub fn remove_copy(c: &Copy) -> Result<(), String> {
         }
     }
     std::fs::remove_dir_all(&c.path).map_err(|e| e.to_string())
-}
-
-/// The folders `projects.toml` listed before 24, for moving to teams (24.13).
-pub fn old_projects(home: &Path) -> BTreeMap<String, PathBuf> {
-    let Ok(text) = std::fs::read_to_string(home.join("projects.toml")) else {
-        return BTreeMap::new();
-    };
-    let Ok(t) = toml::from_str::<toml::Table>(&text) else {
-        return BTreeMap::new();
-    };
-    let mut out = BTreeMap::new();
-    if let Some(toml::Value::Table(ps)) = t.get("project") {
-        for (n, v) in ps {
-            if let Some(f) = v.get("folder").and_then(|f| f.as_str()) {
-                out.insert(n.clone(), cork_fleet::team::expand(f, Path::new("/")));
-            }
-        }
-    }
-    out
 }
 
 #[cfg(test)]

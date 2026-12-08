@@ -1,4 +1,4 @@
-//! Usage capture for `cork tasks run` (HANDOFF 18.2).
+//! Usage capture for `cork task run` (HANDOFF 18.2).
 //!
 //! Only the agent knows its tokens, cost and turns. The wrapper reads them
 //! at exit, from `$CORK_USAGE` or from a parser for a known agent's output,
@@ -18,7 +18,7 @@ pub const LABEL_VALUE: &str = "attempt";
 /// stays well inside the board's 256 KiB data limit.
 const MAX_RECORD: usize = 32 * 1024;
 
-/// The fields `cork stats` reads. Everything else in a usage file is kept
+/// The fields `cork board stats` reads. Everything else in a usage file is kept
 /// unless the record grows too big.
 const KNOWN: &[&str] = &[
     "model",

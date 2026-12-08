@@ -8,7 +8,7 @@ Everything here is client side. The board stores and filters plain labels, as in
 
 ## The model catalog
 
-`models.toml` lists the keyword vocabulary and what each model can do. A file ending in `.json` with the same shape is read too.
+Models live in `cork.toml` (HANDOFF 26.6), beside the teams: `~/.config/cork/cork.toml` for the machine, and a project's own `cork.toml` to override one by name. They list the keyword vocabulary and what each model can do. A catalog file given with `--models` may also be JSON of the same shape.
 
 ```toml
 [keywords]
@@ -30,9 +30,9 @@ Cork looks for models in this order:
 
 1. `--models FILE`, or `CORK_MODELS`.
 2. The catalog named by a fleet file given with `--config FILE` or `CORK_WORKERS`.
-3. The files a folder can see (HANDOFF 24.4): the project's `cork.toml`, the files it includes, `~/.config/cork/teams.toml` and the files that includes, then `~/.config/cork/models.toml`. Any of them may hold `[model.*]`, `[keywords]` and `[aliases]`. A model comes from the first file that has it; keywords and aliases are merged, and one defined twice with different text is refused.
+3. The files a folder can see (HANDOFF 24.4): the project's `cork.toml`, the files it includes, `~/.config/cork/cork.toml` and the files that includes. Any of them may hold `[model.*]`, `[keywords]` and `[aliases]`. A model comes from the first file that has it; keywords and aliases are merged, and one defined twice with different text is refused.
 
-`cork init` writes `teams.toml` and `models.toml` in `~/.config/cork`. Its default team, `dummy`, runs free pretend workers as soon as it is written; `mixed` is a Sonnet lead with Sonnet and Haiku workers.
+`cork init` writes `~/.config/cork/cork.toml`. Its default team, `dummy`, runs free pretend workers as soon as it is written; `mixed` is Sonnet and Haiku workers.
 
 Rules the catalog enforces:
 
@@ -44,8 +44,8 @@ Rules the catalog enforces:
 ## Asking for keywords
 
 ```bash
-cork tasks create work "Port the parser to Rust" --needs rust,large-context
-cork tasks create work "Redesign storage" --needs rust,architecture,tier-3
+cork task create work "Port the parser to Rust" --needs rust,large-context
+cork task create work "Redesign storage" --needs rust,architecture,tier-3
 ```
 
 `--needs a,b` adds the labels `needs.a=yes` and `needs.b=yes`. Each word is checked against the catalog first:
@@ -85,17 +85,18 @@ Pools may overlap. Wildcards make that easy to do by accident, so `team up`, `re
 
 Among the pools that cover a task, the cheapest wins: by `cost` (a model without a cost comes after any with one), then tier, then pool name. `match` exits 3 when nothing covers the task.
 
-## Watching a feature's children
+## Following a channel
 
-`cork wait` takes `--type` to wake on task events instead of messages:
+`cork channel watch` follows a channel and exits when someone is needed:
+0 when every task is done, 2 when one needs a person, 1 when one failed:
 
 ```bash
-cork wait work/ --label parent=$F --type TaskCompleted --type TaskFailed --type TaskBlocked --type LeaseExpired
+cork channel watch shop/work --timeout 30m
 ```
 
 ## Teams
 
-`~/.config/cork/teams.toml` holds your teams. A team is `[team.<name>]`, and its pools are `[team.<name>.pool.<pool>]`:
+`~/.config/cork/cork.toml` holds your teams. A team is `[team.<name>]`, and its pools are `[team.<name>.pool.<pool>]`:
 
 ```toml
 default = "mixed"          # the team a folder gets when it names none
@@ -103,11 +104,6 @@ max_workers = 10           # cap for this machine, across every running team
 
 [team.mixed]
 max_workers = 8            # cap for this team (default 16)
-
-[team.mixed.pool.lead]
-model = "opus"
-select = "features/"       # this project's features: only the lead takes them
-count = 1
 
 [team.mixed.pool.sonnet]
 model = "sonnet"           # select = "work/" is the default
@@ -138,7 +134,7 @@ idle_after = "5m"
 
 ### Where teams come from
 
-One rule finds a team by name, and models too: **the project's `cork.toml` first, then the files it includes, then `~/.config/cork/teams.toml` and the files that includes. The first match wins.**
+One rule finds a team by name, and models too: **the project's `cork.toml` first, then the files it includes, then `~/.config/cork/cork.toml` and the files that includes. The first match wins.**
 
 ```toml
 # ~/code/shop/cork.toml: optional, and worth committing with the project
@@ -146,18 +142,20 @@ default = "shop-special"                  # this folder's team
 # name = "shop"                           # only to change the project's name from the folder's
 include = ["~/teams/frontend.toml"]       # more team files, from any folder
 
-[team.shop-special.pool.lead]
-model = "opus"
-select = "features/"
+[team.shop-special.pool.sonnet]
+model = "sonnet"
+count = 4
 ```
 
-`cork init --here` writes a starter `cork.toml`. The machine cap is only read from the home `teams.toml`; a project cannot raise it.
+`cork init --here` writes a starter `cork.toml`. The machine cap is only read from the home `cork.toml`; a project cannot raise it.
 
 ### Running a team
 
 ```bash
 cd ~/code/shop
-cork team up [name] [--detach]    # this folder's team; --detach logs to ~/.config/cork/teams/<project>.log
+cork team up [name]               # this folder's team, in the background; logs to ~/.config/cork/teams/<project>.log
+cork team up --foreground         # stay attached: live lines here, Ctrl-C drains, twice stops now
+cork team watch                   # the team's work, live; Ctrl-C stops watching, the team keeps going
 cork team status [--json]         # pools, workers and their tasks, the machine cap, unmatched tasks
 cork team scale haiku +2          # or -2, or 4; within min and max and max_workers
 cork team drain haiku             # finish current tasks, then stop the pool's workers
@@ -168,26 +166,28 @@ cork team list                    # the teams you can use, the file each comes f
 
 - **The project** is the nearest folder up from where you are with a `cork.toml`, or where a team was started; else the top of the git repo you are in; else this folder. Its name is the folder's (lowercase, `[a-z0-9_-]`), or `name =` in `cork.toml`.
 - **Edits apply by themselves.** A running team watches its files. Change a count, add a pool or change a model, and it applies the change as `reload` would: new workers start at once, and workers taken away finish their current task first.
-- **`scale` is a quick override.** It lasts until the team stops or that pool's lines change. `status` shows "file says 2, scaled by hand".
+- **`scale` is a quick override.** It lasts until the team stops or that pool's lines change. `status` shows "scaled to 4 by hand (the file says 2)".
 - **One team per folder.** `cork team up` where the folder's team runs says so. `cork team up other` swaps: the old pools drain and the new ones start.
 - **From elsewhere**, the control commands take `--project NAME`. `cork team status` outside any project shows every team.
 - **Two folders with one name** on one machine are refused while the first one's team runs: set `name =` in the second folder's `cork.toml`.
 - An agent running a task cannot start, scale or stop a team.
-- `cork workers` still works for this release, as another name for `cork team`.
+- `cork team` still works for this release, as another name for `cork team`.
 
 ### One cap for the whole machine
 
-`max_workers` at the top of `~/.config/cork/teams.toml` caps the workers running tasks across **every** team. A worker holds a slot (a locked file in `~/.config/cork/slots/`) while it runs a task; the lock goes when the process ends, even on `kill -9`. When the machine is full, a team waits for a slot rather than failing. A freed slot goes to a team below its pools' `min` first, then to the one that waited longest. Idle workers hold no slot.
+`max_workers` at the top of `~/.config/cork/cork.toml` caps the workers running tasks across **every** team. A worker holds a slot (a locked file in `~/.config/cork/slots/`) while it runs a task; the lock goes when the process ends, even on `kill -9`. When the machine is full, a team waits for a slot rather than failing. A freed slot goes to a team below its pools' `min` first, then to the one that waited longest. Idle workers hold no slot.
 
 ### Fleet files
 
-A fleet file of the 16.2 shape (`[fleet]` and `[pool.*]`) still runs as-is with `cork team up --config FILE`, for scripts and tests. Cork no longer finds `workers.toml` by itself: the first run of a newer `cork` turns `~/.config/cork/workers.toml` into a `default` team in `teams.toml`, and prints the `cork team up` line for each folder that `projects.toml` listed.
+A fleet file of the 16.2 shape (`[fleet]` and `[pool.*]`) still runs as-is with `cork team up --config FILE`, for scripts and tests. Cork never finds a fleet file by itself.
+
+Coming from 0.4: the first run that finds `~/.config/cork/teams.toml` or `models.toml` and no `cork.toml` joins them into `cork.toml`, says so, and leaves the old files in place, unused. A 0.3 home (`workers.toml`, `projects.toml`) is no longer moved; upgrade through 0.4, or run `cork init` and copy your pools across.
 
 ### How dispatch works
 
 - The supervisor follows `/events` for its pools' channels, and also looks every 2 s.
 - Each round lists ready tasks oldest first. Each task goes to a free worker of the cheapest pool that covers it (see "Who can take a task").
-- A worker is one child: `cork --as <fleet>-<pool>-<n> tasks run <id> -- <command>`. The command gets `CORK_MODEL`, `CORK_POOL`, `CORK_TIER` and `CORK_FLEET`, on top of what `tasks run` sets.
+- A worker is one child: `cork --as <fleet>-<pool>-<n> task run <id> -- <command>`. The command gets `CORK_MODEL`, `CORK_POOL`, `CORK_TIER` and `CORK_FLEET`, on top of what `task run` sets.
 - `tasks history` shows which pool, and so which model, did each attempt.
 
 The supervisor handles each child's exit by its code:
@@ -202,13 +202,13 @@ The supervisor handles each child's exit by its code:
 - **Crash loop:** 5 crashes in 60 s pause the pool. `status` shows the last error, and one message goes to `cork/fleet`. `scale` or `reload` resumes the pool.
 - **Scaling down:** idle workers stop at once. Busy workers are drained: they get no new task, so they finish and settle their current one, and nothing is released or failed.
 - **Reload:** a change of a pool's model, command, env, lease or max runtime drains the old workers and starts new ones. Tasks in progress finish on the model that started them. A config with an error is refused, and the running config stays.
-- **No orphans (Linux):** children get `SIGTERM` when the supervisor dies, so each wrapper releases its task and exits. The command under `tasks run` also gets `SIGTERM` if its wrapper dies. A first `SIGTERM` or Ctrl-C drains; a second stops every child now.
+- **No orphans (Linux):** children get `SIGTERM` when the supervisor dies, so each wrapper releases its task and exits. The command under `task run` also gets `SIGTERM` if its wrapper dies. A first `SIGTERM` or Ctrl-C drains; a second stops every child now.
 - **Two fleets, one board:** fleets on one or many machines can share a board. The single writer gives each task one winner; the loser exits 7 and moves on.
 
 ## Escalating a struggling task
 
 ```bash
-cork tasks escalate <id> [--needs large-context] [--max 2]
+cork task escalate <id> [--needs large-context] [--max 2]
 ```
 
 This makes a **retry** one tier up. Labels are fixed when a task is created, so the old task is never changed. The retry:
@@ -229,32 +229,13 @@ Every write uses an idempotency key made from the old id, so running it again af
 - no model covers the new needs, or
 - the work was already escalated `--max` times (default 2).
 
-## Leading a feature
+## Who leads
 
-A lead is one more pool in the team, on the strongest model, selecting the project's features (`select = "features/"`). Worker pools never select features, so only the lead takes them. Cork checks this when a team loads: a pool that could match `features` is refused unless its `select` names it (it is the lead) or excludes it. The error names the exclusion to add:
+A team has no lead pool (HANDOFF 25). Workers take tasks from the project's channels; whoever is active (a person, a Claude Code session, any agent) leads: plans, posts tasks to `<project>/work`, follows them and answers questions. See `cork skill show lead`.
 
-```toml
-[team.mixed.pool.general]
-model = "sonnet"
-select = ["**", "!features/"]   # everything in the project except features
+A pool left over from an older config that selects `features/` still loads, with a warning to remove it. A pool with `skill = "lead"` is refused.
 
-[team.mixed.pool.lead]
-model = "opus"
-select = "features/"
-count = 1
-lease = "30m"
-# skill = "lead" is the default for the pool on features
-```
-
-The lead creates its children in `$CORK_PROJECT/work`.
-
-The lead runs its model's usual command, the same one workers run. Only the skill differs: `cork tasks run` hands each agent its pool's skill as `$CORK_SKILL`, and the command pastes it in with `--append-system-prompt "$(cat "$CORK_SKILL")"` (see Skills below).
-
-```bash
-cork tasks create features "<brief>" --label kind=feature
-```
-
-The lead links children to the feature with plain labels (`parent=<feature id>`), and creates them under keys `<feature>-<n>`, so a restarted lead duplicates nothing. See [skills/cork-lead/SKILL.md](../skills/cork-lead/SKILL.md), and [lead-experiment.md](lead-experiment.md) for how it will be measured.
+When a task that waited on others starts, its copy of the folder already has their branches merged in (HANDOFF 26.5). A branch that clashes is left out and named in `$CORK_UNMERGED`, for the worker to merge.
 
 ## Skills
 
@@ -262,17 +243,16 @@ Every agent gets its skill the same way (HANDOFF 22). A pool names it:
 
 | `skill =` | Default for | What it teaches |
 | --- | --- | --- |
-| `worker` | every pool not on `features/` | doing one task |
-| `lead` | the pool on `features/` | leading a feature |
-| `client` | never a default | handing work to Cork from outside |
+| `worker` | every pool | doing one task |
+| `lead` | never a pool's | leading a channel, for whichever tool is active |
 
-`cork tasks run` writes the pool's skill, from the `cork` binary, to a file and sets `$CORK_SKILL` to its path (and `$CORK_SKILL_NAME`). So one command per model serves workers and leads:
+`cork task run` writes the pool's skill, from the `cork` binary, to a file and sets `$CORK_SKILL` to its path (and `$CORK_SKILL_NAME`). So every pool runs one command per model:
 
 ```toml
 [model.sonnet]
 command = ["sh", "-c", '''exec claude -p 'Follow the Cork skill in your system prompt. Your task is in $CORK_TASK_TEXT.' --model {model} --output-format json --append-system-prompt "$(cat "$CORK_SKILL")"''']
 ```
 
-For tools outside the fleet, the same text is at `cork skill <name>`, `http://localhost:<port>/skills/<name>`, and `http://localhost:<port>/llms.txt`. `cork skill install client` puts the client skill in `~/.claude/skills/`, so your everyday Claude Code knows how to hand a PRD to Cork.
+For tools outside the fleet, the same text is at `cork skill <name>`, `http://localhost:<port>/skills/<name>`, and `http://localhost:<port>/llms.txt`. `cork skill install lead` puts the lead skill in `~/.claude/skills/`, so your everyday Claude Code knows how to lead work on Cork.
 
 A config written before this reads `cork-skill.md` or `skills/cork-lead/SKILL.md` from a path. `cork team up` warns about it: replace the path with `"$CORK_SKILL"`, or run `cork init --force`.

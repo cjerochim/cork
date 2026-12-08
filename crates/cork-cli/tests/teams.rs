@@ -57,7 +57,7 @@ fn json_in(e: &Env, dir: &Path, args: &[&str]) -> Value {
 }
 
 fn create_in(e: &Env, dir: &Path, channel: &str, text: &str) -> Value {
-    json_in(e, dir, &["tasks", "create", channel, text])["task"].clone()
+    json_in(e, dir, &["task", "create", channel, text])["task"].clone()
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -75,10 +75,10 @@ fn real(p: &Path) -> PathBuf {
     std::fs::canonicalize(p).unwrap()
 }
 
-/// A home with the dummy models and these teams, and a log the workers write.
+/// A home `cork.toml` with these teams and the dummy models, and a log the
+/// workers write.
 fn home(e: &Env, teams: &str) -> PathBuf {
-    std::fs::write(e.home().join("models.toml"), MODELS).unwrap();
-    std::fs::write(e.home().join("teams.toml"), teams).unwrap();
+    std::fs::write(e.home().join("cork.toml"), format!("{teams}\n{MODELS}")).unwrap();
     let log = e.home().join("runs.log");
     e.set_env("LOG", log.to_str().unwrap());
     log
@@ -98,7 +98,7 @@ fn up(e: &Env, dir: &Path, args: &[&str]) -> Child {
     let child = e
         .cmd()
         .current_dir(dir)
-        .args(["team", "up"])
+        .args(["team", "up", "--foreground"])
         .args(args)
         .stdout(log.try_clone().unwrap())
         .stderr(log)
@@ -117,7 +117,7 @@ fn down(e: &Env, project: &str, mut team: Child) {
 }
 
 fn result(e: &Env, id: &str) -> Vec<String> {
-    e.json(&["tasks", "show", id])["task"]["result"]
+    e.json(&["task", "show", id])["task"]["result"]
         .as_str()
         .unwrap_or_default()
         .split('|')
@@ -126,7 +126,7 @@ fn result(e: &Env, id: &str) -> Vec<String> {
 }
 
 fn claimers(e: &Env, id: &str) -> Vec<String> {
-    e.json(&["tasks", "history", id])["events"]
+    e.json(&["task", "history", id])["events"]
         .as_array()
         .into_iter()
         .flatten()
@@ -137,7 +137,7 @@ fn claimers(e: &Env, id: &str) -> Vec<String> {
 
 /// Every roster the teams posted to `cork/fleet`.
 fn rosters(e: &Env) -> Vec<Value> {
-    e.ok(&["export"])
+    e.ok(&["board", "export"])
         .lines()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
         .filter(|ev| {
@@ -153,8 +153,7 @@ fn a_team_works_only_its_own_folder() {
     home(
         &e,
         "default = \"dummy\"\n\
-         [team.dummy.pool.w]\nmodel = \"dummy\"\ncount = 2\n\
-         [team.dummy.pool.lead]\nmodel = \"lead\"\nselect = \"features/\"\n",
+         [team.dummy.pool.w]\nmodel = \"dummy\"\ncount = 2\n",
     );
     let t = tempfile::tempdir().unwrap();
     // One project is a git repo, the other a plain folder.
@@ -187,11 +186,7 @@ fn a_team_works_only_its_own_folder() {
     assert_eq!(b1["channel"], "beta/work");
     // From another project's folder, the full channel goes to that project.
     let b2 = create_in(&e, &a, "beta/work", "two for beta");
-    // A feature: the lead plans its children in its own project's work.
-    let f = create_in(&e, &a, "features", "a feature");
-    assert_eq!(f["channel"], "alpha/features");
-
-    for id in [&a1, &b1, &b2, &f] {
+    for id in [&a1, &b1, &b2] {
         e.wait_state(
             id["id"].as_str().unwrap(),
             "completed",
@@ -209,22 +204,6 @@ fn a_team_works_only_its_own_folder() {
         for c in claimers(&e, id) {
             assert!(c.starts_with(&format!("{project}-")), "{c}");
         }
-    }
-    let children = e.json(&[
-        "tasks",
-        "list",
-        "--label",
-        &format!("parent={}", f["id"].as_str().unwrap()),
-    ]);
-    let children = children["tasks"].as_array().unwrap().clone();
-    assert_eq!(children.len(), 2, "{children:?}");
-    for c in &children {
-        assert_eq!(c["channel"], "alpha/work");
-        e.wait_state(
-            c["id"].as_str().unwrap(),
-            "completed",
-            Duration::from_secs(40),
-        );
     }
     // Nobody wrote in the person's folders. The plain one became a repo
     // with one commit; the repo kept its own.
@@ -304,11 +283,9 @@ fn teams_are_picked_by_name_project_first_and_edits_apply_while_running() {
             .unwrap()
             .ends_with("shop/cork.toml")
     );
-    assert!(
-        row("dummy", true)["file"]
-            .as_str()
-            .unwrap()
-            .ends_with("teams.toml")
+    assert_eq!(
+        row("dummy", true)["file"].as_str().unwrap(),
+        real(e.home()).join("cork.toml").to_str().unwrap()
     );
     assert!(
         row("wide", false)["file"]
@@ -349,7 +326,10 @@ fn teams_are_picked_by_name_project_first_and_edits_apply_while_running() {
     assert_eq!(s["pools"][0]["target"], 4);
     assert_eq!(s["pools"][0]["file_count"], 3);
     let text = ok_in(&e, &p, &["team", "status"]);
-    assert!(text.contains("file says 3, scaled by hand"), "{text}");
+    assert!(
+        text.contains("w scaled to 4 by hand (the file says 3)"),
+        "{text}"
+    );
 
     // An agent cannot change a team.
     let o = e
@@ -374,7 +354,7 @@ fn teams_are_picked_by_name_project_first_and_edits_apply_while_running() {
 }
 
 #[test]
-fn same_names_and_unknown_projects_are_refused() {
+fn same_names_are_refused_and_a_short_name_needs_a_project() {
     let e = Env::new();
     home(
         &e,
@@ -395,22 +375,29 @@ fn same_names_and_unknown_projects_are_refused() {
     // Once it is a project of its own (it has a cork.toml), posting from it
     // is refused too, so a card can't reach the other folder's team.
     std::fs::write(y.join("cork.toml"), "").unwrap();
-    let o = run_in(&e, &y, &["tasks", "create", "work", "x"]);
+    let o = run_in(&e, &y, &["task", "create", "work", "x"]);
     assert_eq!(o.status.code(), Some(2), "{o:?}");
     // With a name of its own, it is fine.
     std::fs::write(y.join("cork.toml"), "name = \"app-y\"\n").unwrap();
     let c = create_in(&e, &y, "work", "y's");
     assert_eq!(c["channel"], "app-y/work");
 
-    // A project-shaped channel nobody uses is refused, with a suggestion.
+    // Outside a project, the short `work` is refused, naming the projects
+    // the board knows; a channel named in full is fine from anywhere (26.3).
     let elsewhere = tempfile::tempdir().unwrap();
-    let o = run_in(&e, elsewhere.path(), &["tasks", "create", "ap/work", "x"]);
+    let o = run_in(&e, elsewhere.path(), &["task", "create", "work", "x"]);
     assert_eq!(o.status.code(), Some(2), "{o:?}");
-    assert!(
-        String::from_utf8_lossy(&o.stderr).contains("did you mean `app`?"),
-        "{o:?}"
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("not in a project's folder"), "{err}");
+    assert!(err.contains("`app`"), "{err}");
+    create_in(&e, elsewhere.path(), "app/work", "named in full");
+    // A project with no team yet is fine too: its work waits for one.
+    create_in(
+        &e,
+        elsewhere.path(),
+        "later/work",
+        "for a team not started yet",
     );
-    create_in(&e, elsewhere.path(), "app/work", "known: its team ran here");
     down(&e, "app", team);
 }
 
@@ -480,60 +467,157 @@ fn one_cap_holds_across_every_team() {
     down(&e, "two", tb);
 }
 
+/// 26.5: a task's copy starts with the work of the tasks it waited on; a
+/// branch that clashes is left out and named in `$CORK_UNMERGED`. Once a
+/// channel settles, Cork tidies the copies and the branches another holds.
 #[test]
-fn a_0_3_0_home_moves_to_teams() {
+fn a_dependent_task_starts_with_its_dependencies_merged() {
     let e = Env::new();
+    home(
+        &e,
+        "default = \"build\"\n[team.build.pool.b]\nmodel = \"builder\"\ncount = 2\n",
+    );
+    let mut models = std::fs::read_to_string(e.home().join("cork.toml")).unwrap();
+    // Writes `<text>.txt` holding its own id, commits it, and reports the
+    // .txt files its copy has and what Cork could not merge.
+    models.push_str(
+        r#"
+[model.builder]
+command = ["sh", "-c", "echo \"$CORK_TASK\" > \"$CORK_TASK_TEXT.txt\" && git add -A && git -c user.name=t -c user.email=t@t commit -qm \"$CORK_TASK_TEXT\" && printf '%s|%s' \"$(ls *.txt | tr '\\n' ' ')\" \"$CORK_UNMERGED\" > \"$CORK_RESULT\""]
+tier = 1
+cost = 0
+keywords = ["general"]
+"#,
+    );
+    std::fs::write(e.home().join("cork.toml"), models).unwrap();
+    let t = tempfile::tempdir().unwrap();
+    let p = folder(t.path(), "Plan");
+    std::fs::write(p.join("readme.md"), "plan").unwrap();
+    let team = up(&e, &p, &[]);
+    let id = |v: Value| v["id"].as_str().unwrap().to_string();
+
+    let a = id(create_in(&e, &p, "work", "a"));
+    let b = id(create_in(&e, &p, "work", "b"));
+    let c = id(json_in(
+        &e,
+        &p,
+        &["task", "create", "work", "c", "--after", &a, "--after", &b],
+    )["task"]
+        .clone());
+    e.wait_state(&c, "completed", Duration::from_secs(40));
+    assert_eq!(result(&e, &c), ["a.txt b.txt c.txt ", ""]);
+
+    // The channel has settled, so Cork tidies (26.5): every copy goes, and
+    // so do the branches of a and b, whose work c's branch holds.
+    let branches = || {
+        let o = std::process::Command::new("git")
+            .args(["branch", "--list", "cork/*", "--format=%(refname:short)"])
+            .current_dir(&p)
+            .output()
+            .unwrap();
+        String::from_utf8(o.stdout).unwrap()
+    };
+    let copies = e.home().join("worktrees").join("plan");
+    let empty = |d: &std::path::Path| {
+        std::fs::read_dir(d)
+            .map(|r| {
+                r.flatten()
+                    .all(|x| x.file_name().to_string_lossy().starts_with('.'))
+            })
+            .unwrap_or(true)
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !(empty(&copies) && branches().lines().count() == 1) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "not tidied: {}",
+            branches()
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert_eq!(branches().trim(), format!("cork/{c}/1"));
+    // A task posted later that waits on a still gets a's work, from c's branch.
+    let g = id(json_in(&e, &p, &["task", "create", "work", "g", "--after", &a])["task"].clone());
+    e.wait_state(&g, "completed", Duration::from_secs(40));
+    assert_eq!(result(&e, &g), ["a.txt b.txt c.txt g.txt ", ""]);
+
+    // Two tasks write the same file: the second branch clashes.
+    let d = id(create_in(&e, &p, "work", "same"));
+    let x = id(create_in(&e, &p, "work", "same"));
+    let f = id(json_in(
+        &e,
+        &p,
+        &["task", "create", "work", "f", "--after", &d, "--after", &x],
+    )["task"]
+        .clone());
+    e.wait_state(&f, "completed", Duration::from_secs(40));
+    assert_eq!(result(&e, &f), ["f.txt same.txt ", &format!("cork/{x}/1")]);
+    down(&e, "plan", team);
+}
+
+/// 26.6: a 0.4 home's `teams.toml` and `models.toml` become one `cork.toml`,
+/// once; the old files stay, unused.
+#[test]
+fn a_0_4_home_moves_to_one_cork_toml() {
+    let e = Env::new();
+    let teams = "# my teams: `cork tasks create`\ndefault = \"two\"\nmax_workers = 5\n\
+                 [team.two.pool.w]\nmodel = \"dummy\"\ncount = 2\n\
+                 [team.two.pool.lead]\nmodel = \"dummy\"\nselect = \"features/\"\n";
+    std::fs::write(e.home().join("teams.toml"), teams).unwrap();
     std::fs::write(e.home().join("models.toml"), MODELS).unwrap();
-    std::fs::write(
-        e.home().join("workers.toml"),
-        "[fleet]\nname = \"one\"\nmodels = \"models.toml\"\nmax_workers = 5\n\
-         [pool.w]\nmodel = \"dummy\"\nselect = \"*/work/\"\ncount = 2\n\
-         [pool.lead]\nmodel = \"lead\"\nselect = \"*/features/\"\n\
-         [pool.all]\nmodel = \"dummy\"\nselect = [\"**\", \"!*/features/\"]\ncount = 0\n",
-    )
-    .unwrap();
     let t = tempfile::tempdir().unwrap();
     let shop = folder(t.path(), "Shop");
-    let other = folder(t.path(), "Other Thing");
-    std::fs::write(
-        e.home().join("projects.toml"),
-        format!(
-            "[project.shop]\nfolder = \"{}\"\n[project.ot]\nfolder = \"{}\"\n",
-            shop.display(),
-            other.display()
-        ),
-    )
-    .unwrap();
     let o = run_in(&e, &shop, &["team", "list"]);
     assert_eq!(o.status.code(), Some(0), "{o:?}");
     let err = String::from_utf8_lossy(&o.stderr);
-    assert!(err.contains("now the team `default`"), "{err}");
     assert!(
-        err.contains(&format!("cd {} && cork team up", shop.display())),
+        err.contains("✓ moved your settings into") && err.contains("cork.toml"),
         "{err}"
     );
-    assert!(err.contains("name = \"ot\""), "{err}");
-    assert!(!err.contains("name = \"shop\""), "{err}");
-    // The new file loads, inside the project.
-    let teams = std::fs::read_to_string(e.home().join("teams.toml")).unwrap();
-    assert!(teams.contains("max_workers = 5"), "{teams}");
-    let team = up(&e, &shop, &[]);
-    let s = json_in(&e, &shop, &["team", "status"]);
-    let sel: Vec<&str> = s["pools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|p| p["select"].as_str().unwrap())
-        .collect();
+    // A lead pool is named once, as the file moves.
     assert!(
-        sel.contains(&"shop/work/") && sel.contains(&"shop/features/"),
-        "{sel:?}"
+        err.contains("! team two has a lead pool, `lead`, taking features/"),
+        "{err}"
     );
-    // Nothing was written into the project's folders.
-    assert_eq!(std::fs::read_dir(&shop).unwrap().count(), 0);
-    assert_eq!(std::fs::read_dir(&other).unwrap().count(), 0);
-    // It runs once: a second command says nothing more.
+    let names = |o: &std::process::Output| -> Vec<String> {
+        String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .filter_map(|l| l.split_whitespace().next().map(str::to_string))
+            .collect()
+    };
+    assert!(names(&o).contains(&"two".to_string()), "{o:?}");
+    let joined = std::fs::read_to_string(e.home().join("cork.toml")).unwrap();
+    // The text is kept, comments and all.
+    assert!(
+        joined.contains("# my teams: `cork task create`") && joined.contains("[model.dummy]"),
+        "{joined}"
+    );
+    assert!(e.home().join("teams.toml").is_file());
+    assert!(e.home().join("models.toml").is_file());
+    // The old files are no longer read: a team only they name is gone.
+    std::fs::write(
+        e.home().join("teams.toml"),
+        format!("{teams}[team.old.pool.w]\nmodel = \"dummy\"\n"),
+    )
+    .unwrap();
+    // File times can be coarse: make the edit plainly later than the move.
+    std::fs::File::options()
+        .write(true)
+        .open(e.home().join("teams.toml"))
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() + Duration::from_secs(5))
+        .unwrap();
     let o = run_in(&e, &shop, &["team", "list"]);
-    assert!(!String::from_utf8_lossy(&o.stderr).contains("wrote"));
-    down(&e, "shop", team);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(!err.contains("moved your settings"), "{err}");
+    assert!(!err.contains("lead pool"), "{err}");
+    // An edit to the old file after the move is pointed out.
+    assert!(
+        err.contains("! teams.toml changed after your settings moved into cork.toml"),
+        "{err}"
+    );
+    assert!(!err.contains("models.toml changed"), "{err}");
+    assert!(!names(&o).contains(&"old".to_string()), "{o:?}");
+    // Nothing was written into the project's folder.
+    assert_eq!(std::fs::read_dir(&shop).unwrap().count(), 0);
 }

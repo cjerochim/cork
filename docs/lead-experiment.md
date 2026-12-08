@@ -1,5 +1,7 @@
 # The lead experiment
 
+> **Superseded (2026-12-04).** Cork no longer has a lead worker or a `features` channel (HANDOFF 25): whoever is active leads a channel. This plan is kept for the record.
+
 HANDOFF 17.5 asks for the same features to be run three ways, with the measures filled in from the log. This page is the plan for those runs and the place their results go.
 
 **Status (2026-11-27):** the tooling is built and tested with fake agents. The fake lead and workers in `crates/cork-cli/tests/fleet.rs` and `cork-stress lead` stand in for them. **No real runs yet.** Real runs use paid models, so they wait for Chris to pick the features and say go.

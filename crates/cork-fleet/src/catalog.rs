@@ -20,7 +20,7 @@ pub const MAX_KEYWORD_LEN: usize = 48;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Model {
     pub name: String,
-    /// Opaque: the fleet runs it after `cork tasks run ... --`.
+    /// Opaque: the fleet runs it after `cork task run ... --`.
     pub command: Vec<String>,
     /// 1 is the weakest. A model also has every tier below its own.
     pub tier: u32,
@@ -38,7 +38,7 @@ pub struct Model {
 /// The parsers `tasks run --usage` knows (18.2).
 pub const USAGE_PARSERS: &[&str] = &["claude-json"];
 
-/// Refuse a usage parser `tasks run` would not know.
+/// Refuse a usage parser `task run` would not know.
 pub fn check_usage(owner: &str, u: &Option<String>) -> Result<(), String> {
     match u {
         Some(u) if !USAGE_PARSERS.contains(&u.as_str()) => Err(format!(
@@ -381,7 +381,7 @@ impl Catalog {
         n
     }
 
-    /// Which models cover each keyword, for `cork workers keywords`.
+    /// Which models cover each keyword, for `cork team keywords`.
     pub fn coverage(&self) -> BTreeMap<String, Vec<String>> {
         let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for k in self.keywords.keys() {

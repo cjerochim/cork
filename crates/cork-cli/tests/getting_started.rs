@@ -6,8 +6,7 @@ mod common;
 
 use common::*;
 use serde_json::Value;
-use std::path::Path;
-use std::process::{Child, Stdio};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 fn until(what: &str, within: Duration, mut f: impl FnMut() -> bool) {
@@ -22,31 +21,31 @@ fn run_in(e: &Env, dir: &Path, args: &[&str]) -> std::process::Output {
     e.cmd().current_dir(dir).args(args).output().unwrap()
 }
 
-/// `cork team up` in `dir`, with no flags, once its team answers.
-fn up_in(e: &Env, dir: &Path) -> Child {
-    let log = std::fs::File::create(e.home().join("team.log")).unwrap();
-    let child = e
-        .cmd()
-        .current_dir(dir)
-        .args(["team", "up"])
-        .stdout(log.try_clone().unwrap())
-        .stderr(log)
-        .stdin(Stdio::null())
-        .spawn()
-        .unwrap();
-    until("the team to start", Duration::from_secs(20), || {
-        run_in(e, dir, &["team", "status"]).status.success()
-    });
-    child
+/// `cork team up` in `dir`, with no flags: it starts the team in the
+/// background, says how to watch and stop it, and gives the terminal back.
+fn up_in(e: &Env, dir: &Path) -> PathBuf {
+    let o = run_in(e, dir, &["team", "up"]);
+    assert_eq!(o.status.code(), Some(0), "{o:?}");
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(out.contains("running in the background"), "{out}");
+    assert!(
+        out.contains("cork team watch") && out.contains("cork team down"),
+        "{out}"
+    );
+    assert!(run_in(e, dir, &["team", "status"]).status.success());
+    dir.to_path_buf()
 }
 
-fn down(e: &Env, mut fleet: Child) {
-    e.ok(&["team", "down", "--now"]);
-    wait_exit(&mut fleet, Duration::from_secs(15));
+fn down(e: &Env, dir: PathBuf) {
+    let o = run_in(e, &dir, &["team", "down", "--now"]);
+    assert_eq!(o.status.code(), Some(0), "{o:?}");
+    until("the team to stop", Duration::from_secs(15), || {
+        !run_in(e, &dir, &["team", "status"]).status.success()
+    });
 }
 
 fn total(e: &Env) -> Value {
-    e.json(&["stats"])["total"].clone()
+    e.json(&["board", "stats"])["total"].clone()
 }
 
 fn close(v: &Value, want: f64) -> bool {
@@ -62,31 +61,32 @@ fn init_then_team_up_runs_the_dummy_team_with_no_flags() {
     std::fs::create_dir(&dir).unwrap();
     let dir = dir.as_path();
 
-    // `cork init` writes the teams into the home, from any folder (24.3).
+    // `cork init` writes one cork.toml into the home, from any folder (26.6).
     let o = run_in(&e, elsewhere.path(), &["init"]);
     assert_eq!(o.status.code(), Some(0), "{o:?}");
+    assert!(e.home().join("cork.toml").is_file());
+    assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
     for f in ["teams.toml", "models.toml"] {
-        assert!(e.home().join(f).is_file(), "{f} missing");
-        assert!(!elsewhere.path().join(f).exists());
+        assert!(!e.home().join(f).exists(), "{f} written");
     }
     // No skill copies: pools name their skill and get it as $CORK_SKILL (22).
     assert!(!e.home().join("cork-skill.md").exists());
-    let models = std::fs::read_to_string(e.home().join("models.toml")).unwrap();
+    let models = std::fs::read_to_string(e.home().join("cork.toml")).unwrap();
     assert!(models.contains(r#"$(cat "$CORK_SKILL")"#));
 
     // It refuses to overwrite, names what is in the way, and writes nothing.
-    std::fs::write(e.home().join("teams.toml"), "mine").unwrap();
+    std::fs::write(e.home().join("cork.toml"), "mine").unwrap();
     let o = run_in(&e, elsewhere.path(), &["init"]);
     assert_eq!(o.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&o.stderr).contains("--force"));
     assert_eq!(
-        std::fs::read_to_string(e.home().join("teams.toml")).unwrap(),
+        std::fs::read_to_string(e.home().join("cork.toml")).unwrap(),
         "mine"
     );
     let o = run_in(&e, elsewhere.path(), &["init", "--force"]);
     assert_eq!(o.status.code(), Some(0), "{o:?}");
     assert_ne!(
-        std::fs::read_to_string(e.home().join("teams.toml")).unwrap(),
+        std::fs::read_to_string(e.home().join("cork.toml")).unwrap(),
         "mine"
     );
 
@@ -100,7 +100,7 @@ fn init_then_team_up_runs_the_dummy_team_with_no_flags() {
                 dir,
                 &[
                     "--json",
-                    "tasks",
+                    "task",
                     "create",
                     "work",
                     &format!("Say hello {i}"),
@@ -129,15 +129,13 @@ fn init_here_writes_into_this_folder() {
     let o = run_in(&e, here.path(), &["init", "--here"]);
     assert_eq!(o.status.code(), Some(0), "{o:?}");
     assert!(here.path().join("cork.toml").is_file());
-    assert!(!e.home().join("teams.toml").exists());
+    assert!(!e.home().join("cork.toml").exists());
     // The old flag still works, and means the home.
     let elsewhere = tempfile::tempdir().unwrap();
     let o = run_in(&e, elsewhere.path(), &["init", "--global"]);
     assert_eq!(o.status.code(), Some(0), "{o:?}");
-    assert!(e.home().join("teams.toml").is_file());
-    // Found from any folder, through the home; `workers` is another name.
-    let o = run_in(&e, elsewhere.path(), &["workers", "keywords"]);
-    assert_eq!(o.status.code(), Some(0), "{o:?}");
+    assert!(e.home().join("cork.toml").is_file());
+    // Found from any folder, through the home.
     let o = run_in(&e, elsewhere.path(), &["team", "keywords"]);
     assert_eq!(o.status.code(), Some(0), "{o:?}");
     assert!(String::from_utf8_lossy(&o.stdout).contains("general"));
@@ -146,35 +144,35 @@ fn init_here_writes_into_this_folder() {
 #[test]
 fn serve_detach_status_and_stop() {
     let e = Env::new();
-    assert_eq!(e.run(&["serve", "status"]).status.code(), Some(1));
+    assert_eq!(e.run(&["board", "status"]).status.code(), Some(1));
     // Stopping nothing is fine.
-    e.ok(&["serve", "stop"]);
+    e.ok(&["board", "down"]);
 
-    let out = e.ok(&["serve", "--detach"]);
-    assert!(out.contains("running on http://localhost:"), "{out}");
+    let out = e.ok(&["board", "up"]);
+    assert!(out.contains("board is up at http://localhost:"), "{out}");
     assert_eq!(e.daemons().len(), 1);
     // A second --detach starts nothing.
-    let again = e.ok(&["serve", "--detach"]);
-    assert!(again.starts_with("already running"), "{again}");
+    let again = e.ok(&["board", "up"]);
+    assert!(again.contains("already up"), "{again}");
     assert_eq!(e.daemons().len(), 1);
 
-    let s = e.json(&["serve", "status"]);
+    let s = e.json(&["board", "status"]);
     assert_eq!(s["running"], true);
     assert!(s["url"].as_str().unwrap().starts_with("http://localhost:"));
     assert!(s["pid"].as_u64().is_some());
     assert!(s["db"].as_str().unwrap().ends_with("cork.db"));
 
-    let link = e.ok(&["inspect", "--no-open"]);
+    let link = e.ok(&["board", "open", "--no-open"]);
     assert!(link.starts_with("http://localhost:"), "{link}");
     // The daemon answers to localhost as well as 127.0.0.1.
-    e.ok(&["tasks", "create", "work", "still here"]);
+    e.post(&["task", "create", "jobs", "still here"]);
 
-    let out = e.ok(&["serve", "stop"]);
-    assert!(out.starts_with("stopped"), "{out}");
+    let out = e.ok(&["board", "down"]);
+    assert!(out.contains("board stopped"), "{out}");
     until("the daemon to exit", Duration::from_secs(10), || {
         e.daemons().is_empty()
     });
-    assert_eq!(e.run(&["serve", "status"]).status.code(), Some(1));
+    assert_eq!(e.run(&["board", "status"]).status.code(), Some(1));
 }
 
 /// What `claude -p --output-format json` prints at the end, cut down.
@@ -207,14 +205,14 @@ model = "fake-claude"
     let o = run_in(
         &e,
         dir,
-        &["--json", "tasks", "create", "work", "Add hello.txt"],
+        &["--json", "task", "create", "work", "Add hello.txt"],
     );
     assert_eq!(o.status.code(), Some(0), "{o:?}");
     let v: Value = serde_json::from_slice(&o.stdout).unwrap();
     assert_eq!(v["task"]["channel"], "usage/work");
     let id = v["task"]["id"].as_str().unwrap().to_string();
     e.wait_state(&id, "completed", Duration::from_secs(30));
-    let shown = e.json(&["tasks", "show", &id]);
+    let shown = e.json(&["task", "show", &id]);
     assert_eq!(shown["task"]["result"], "made hello.txt", "{shown}");
     let t = total(&e);
     assert_eq!(t["usage"]["reported"], 1, "{t}");
@@ -231,7 +229,7 @@ model = "fake-claude"
     assert_eq!(o.status.code(), Some(2));
     assert!(
         String::from_utf8_lossy(&o.stderr)
-            .contains("unknown usage parser `gpt-json`; known: claude-json"),
+            .contains("unknown usage parser `gpt-json`\n  Known: claude-json"),
         "{o:?}"
     );
 }

@@ -48,9 +48,9 @@ The table shows what each version contains. The first three ship together as `0.
 
 | Version | Contents | HANDOFF |
 |---|---|---|
-| `0.1.0` | Milestones 1–3: the board, tasks and leases, `tasks run`, worker fleets and keyword routing, escalation and the lead skill, usage capture, `cork stats`, `/metrics` | 11, 16, 17, 18 |
+| `0.1.0` | Milestones 1–3: the board, tasks and leases, `task run`, worker fleets and keyword routing, escalation and the lead skill, usage capture, `cork board stats`, `/metrics` | 11, 16, 17, 18 |
 | `0.2.0` | Task dependencies and the "waiting on tasks" state | 6.8 |
-| `0.3.0` | The board view: a live read-only web UI, `cork inspect`, `GET /v1/stats` (moved ahead of server mode by Chris, 2026-11-28) | 20 |
+| `0.3.0` | The board view: a live read-only web UI, `cork board open`, `GET /v1/stats` (moved ahead of server mode by Chris, 2026-11-28) | 20 |
 | `0.4.0` | Shared network board ("server mode"): the daemon listens beyond `127.0.0.1`, with TLS, one token per person, `cork login` and `cork admin tokens`. Today's daemon, its HTTP API and its event stream already ship in `0.3.0`, but only on localhost for one person. | 13 |
 | `0.5.0`+ | Grants, write actions in the web UI, MCP adapter, OpenTelemetry, in whatever order Chris picks | 13.3, 14, 18.5 |
 | `1.0.0` | The contracts in section 7 are frozen | |
@@ -73,7 +73,7 @@ For that to work, commit messages need a small, fixed prefix that says which gro
 | `docs:`, `spec:` | Not listed (or a Docs group, if wanted) | none |
 | `test:`, `ci:`, `chore:`, `refactor:` | Not listed | none |
 
-Today's messages are close already (`spec: ...`, `cork stats: ...`, `fleet tests: rustfmt`). The change is only to start with one of the words above. The `commits` workflow checks every commit in a pull request (`scripts/check-commit-prefixes.sh`), so nobody has to remember it. It checks commits rather than the PR title because pull requests here are merged with merge commits, and release-plz reads the commits.
+Today's messages are close already (`spec: ...`, `cork board stats: ...`, `fleet tests: rustfmt`). The change is only to start with one of the words above. The `commits` workflow checks every commit in a pull request (`scripts/check-commit-prefixes.sh`), so nobody has to remember it. It checks commits rather than the PR title because pull requests here are merged with merge commits, and release-plz reads the commits.
 
 The `0.3.0` section is the one exception. It is written once by hand from the merged PRs #1–#29, because the old commits do not all carry prefixes.
 
@@ -170,7 +170,7 @@ To try a release before it is real, set the version in the release PR to `0.4.0-
 
 ## 5. Platforms
 
-Cork has Unix-only code (process groups and signals in `tasks run`, `cork workers` and the client), with fallbacks behind `cfg(not(unix))` that have never been run.
+Cork has Unix-only code (process groups and signals in `task run`, `cork team` and the client), with fallbacks behind `cfg(not(unix))` that have never been run.
 
 The binaries, set in `dist-workspace.toml`. dist picks the runners, except one override in `dist-workspace.toml`:
 

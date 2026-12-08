@@ -45,18 +45,14 @@ function wanted(s, t, view) {
   return true;
 }
 
-// Projects (HANDOFF 23, 24): the first part of a channel. A channel is a
-// project's when a team has run for that project, or when it is shaped
-// like one (`<project>/features…`, `<project>/work…`).
+// Projects (HANDOFF 25, 26.3): the first part of a channel, as in
+// `shop/work`. A channel of one part, or under a reserved name, belongs to
+// no project. The same rule as `project_of` in cork-core.
 const RESERVED = ['cork', 'features', 'work'];
-function teamProjects(s) {
-  return [...s.fleets.values()].map((f) => f.project).filter(Boolean);
-}
-export function projectOf(s, channel) {
-  const [first, second] = String(channel || '').split('/');
-  if (!first || RESERVED.includes(first)) return null;
-  if (teamProjects(s).includes(first) || second === 'features' || second === 'work') return first;
-  return null;
+export function projectOf(_s, channel) {
+  const parts = String(channel || '').split('/');
+  if (parts.length < 2 || !parts[0] || RESERVED.includes(parts[0])) return null;
+  return parts[0];
 }
 
 // Each project with its open tasks, how many need a person, and its team

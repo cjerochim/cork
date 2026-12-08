@@ -1,6 +1,7 @@
-//! `cork serve --detach`, `cork serve status` and `cork serve stop`
+//! `cork board up`, `cork board status` and `cork board down`
 //! (HANDOFF 21.2): the daemon in the background, controlled on purpose.
 
+use crate::out::{self, Mark};
 use cork_client::home::{DaemonInfo, display_url, read_daemon};
 use cork_client::{Client, ClientError};
 use serde_json::json;
@@ -22,19 +23,24 @@ pub async fn running(home: &Path) -> Option<DaemonInfo> {
     Some(info)
 }
 
-fn describe(info: &DaemonInfo) -> String {
-    let mut s = format!("running on {}", display_url(&info.url));
-    if let Some(p) = info.pid {
-        s.push_str(&format!(" (pid {p})"));
-    }
-    s
+/// How to follow and stop the board.
+fn how_to() {
+    println!();
+    out::facts(&[
+        ("Watch", "cork board watch".into()),
+        ("Stop", "cork board down".into()),
+    ]);
 }
 
-/// `cork serve --detach`: start `cork serve` with the same arguments, in
+/// `cork board up`: start the board with the same arguments, in
 /// the background, and wait until it answers.
 pub async fn detach(home: &Path) -> Result<i32, ClientError> {
     if let Some(info) = running(home).await {
-        println!("already {}", describe(&info));
+        out::headline(
+            Mark::Ok,
+            &format!("board is already up at {}", display_url(&info.url)),
+        );
+        how_to();
         return Ok(0);
     }
     std::fs::create_dir_all(home).map_err(internal)?;
@@ -45,10 +51,13 @@ pub async fn detach(home: &Path) -> Result<i32, ClientError> {
         .open(&log_path)
         .map_err(internal)?;
     let exe = std::env::current_exe().map_err(internal)?;
-    let mut args: Vec<String> = std::env::args()
+    // The same command, attached: `board up` or `board import`, plus
+    // `--foreground`. (Old `serve --detach` was rewritten to `board up`.)
+    let mut args: Vec<String> = crate::old_names(std::env::args().collect(), true)
+        .into_iter()
         .skip(1)
-        .filter(|a| a != "--detach")
         .collect();
+    args.push("--foreground".into());
     // Name the database, as auto-start does (8.4), so the process shows it.
     if !args.iter().any(|a| a == "--db" || a.starts_with("--db=")) {
         args.push("--db".into());
@@ -67,70 +76,82 @@ pub async fn detach(home: &Path) -> Result<i32, ClientError> {
     }
     let mut child = cmd
         .spawn()
-        .map_err(|e| internal(format!("could not start cork serve: {e}")))?;
+        .map_err(|e| internal(format!("could not start the board: {e}")))?;
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(50)).await;
         if let Some(info) = running(home).await
             && info.pid == Some(child.id())
         {
-            println!("cork: {}", describe(&info));
-            println!("cork: logging to {}", log_path.display());
+            out::headline(
+                Mark::Ok,
+                &format!(
+                    "board is up at {}, running in the background",
+                    display_url(&info.url)
+                ),
+            );
+            how_to();
             return Ok(0);
         }
         if let Ok(Some(status)) = child.try_wait() {
             return Err(internal(format!(
-                "cork serve exited ({status}); see {}",
-                log_path.display()
+                "the board exited ({status}); its log is {}",
+                out::tilde(&log_path)
             )));
         }
     }
     Err(internal(format!(
-        "started cork serve but it did not answer within 5 s; see {}",
-        log_path.display()
+        "started the board but it did not answer within 5 s; its log is {}",
+        out::tilde(&log_path)
     )))
 }
 
-/// `cork serve status`: 0 when running, 1 when not.
+/// The board's state as JSON, for `board status --json`.
+pub async fn status_json(home: &Path) -> serde_json::Value {
+    match running(home).await {
+        Some(i) => json!({
+            "running": true,
+            "url": display_url(&i.url),
+            "port": i.port,
+            "pid": i.pid,
+            "db": i.db,
+        }),
+        None => json!({"running": false}),
+    }
+}
+
+/// `cork board status`: exit 0 if the board is up, 1 if not.
 pub async fn status(home: &Path, json: bool) -> Result<i32, ClientError> {
-    let info = running(home).await;
     if json {
-        let v = match &info {
-            Some(i) => json!({
-                "running": true,
-                "url": display_url(&i.url),
-                "port": i.port,
-                "pid": i.pid,
-                "db": i.db,
-            }),
-            None => json!({"running": false}),
-        };
+        let v = status_json(home).await;
         println!("{}", serde_json::to_string_pretty(&v).unwrap());
-    } else {
-        match &info {
-            Some(i) => {
-                println!("{}", describe(i));
-                if let Some(db) = &i.db {
-                    println!("database {db}");
-                }
-            }
-            None => println!("not running"),
-        }
+        return Ok(if v["running"] == true { 0 } else { 1 });
+    }
+    let info = running(home).await;
+    match &info {
+        Some(i) => out::headline(
+            Mark::Running,
+            &format!("board is up at {}", display_url(&i.url)),
+        ),
+        None => out::headline(Mark::Stopped, "board is not running"),
     }
     Ok(if info.is_some() { 0 } else { 1 })
 }
 
-/// `cork serve stop`: `SIGTERM`, then wait up to 10 s. Nothing running is
+/// `cork board down`: `SIGTERM`, then wait up to 10 s. Nothing running is
 /// not an error.
 pub async fn stop(home: &Path) -> Result<i32, ClientError> {
     let Some(info) = running(home).await else {
-        println!("not running");
+        out::headline(Mark::Stopped, "board is not running");
         return Ok(0);
     };
     let Some(pid) = info.pid else {
-        eprintln!(
-            "cork: the daemon on {} is from an older cork and did not record its pid; stop it by hand",
-            display_url(&info.url)
+        out::complain(
+            Mark::Fail,
+            &format!(
+                "the board at {} is from an older cork and did not record its pid; stop it by hand",
+                display_url(&info.url)
+            ),
         );
         return Ok(1);
     };
@@ -139,11 +160,14 @@ pub async fn stop(home: &Path) -> Result<i32, ClientError> {
     while Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(100)).await;
         if !alive(pid) {
-            println!("stopped (pid {pid})");
+            out::headline(Mark::Ok, "board stopped");
             return Ok(0);
         }
     }
-    eprintln!("cork: pid {pid} is still running after 10 s");
+    out::complain(
+        Mark::Fail,
+        &format!("the board (pid {pid}) is still running after 10 s"),
+    );
     Ok(1)
 }
 

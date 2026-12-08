@@ -13,6 +13,7 @@ use crate::clock::Clock;
 use cork_api::*;
 use cork_core::deps::{self, Settled};
 use cork_core::labels::{MENTION_LABEL, TASK_LABEL, parse_filter};
+use cork_core::lead::{Lead, LeadEvent, Leads, lead_stream};
 use cork_core::message::{MESSAGE_POSTED, post_reply, post_root};
 use cork_core::{
     Actor, BoardError, ChannelSelector, CreateTask, Decision, ErrorCode, Message, Millis,
@@ -220,7 +221,7 @@ impl Batch {
 
     fn load(&self, tx: &mut dyn WriteTx, id: &str) -> Result<Task> {
         self.get_task(tx, id)?
-            .ok_or_else(|| BoardError::not_found(format!("task {id}")))
+            .ok_or_else(|| BoardError::not_found(format!("no task {id}")))
     }
 
     /// A [`deps::TaskLookup`] over this batch and its transaction.
@@ -624,7 +625,7 @@ fn plan_order(req: &PlanReq) -> Result<Vec<usize>> {
         }
         if !t.needs.is_empty() {
             return Err(BoardError::invalid(format!(
-                "plan task `{}`: `needs` is turned into labels by the client (cork tasks create --file)",
+                "plan task `{}`: `needs` is turned into labels by the client (cork task create --file)",
                 t.key
             )));
         }
@@ -695,6 +696,9 @@ pub struct Board<S: Store> {
     /// The head when this board started: `/metrics` counters count the
     /// events after it.
     started_head: AtomicU64,
+    /// Who leads each channel (26.4), folded from the `lead:` streams. Held
+    /// across a lead write, so the decision and the fold stay in step.
+    leads: tokio::sync::Mutex<Leads>,
 }
 
 impl<S: Store> Board<S> {
@@ -723,6 +727,7 @@ impl<S: Store> Board<S> {
             store_reads: AtomicU64::new(0),
             metrics: Arc::default(),
             started_head: AtomicU64::new(0),
+            leads: tokio::sync::Mutex::new(Leads::default()),
         });
         board
             .head
@@ -731,6 +736,7 @@ impl<S: Store> Board<S> {
             .started_head
             .store(board.head.load(Ordering::SeqCst), Ordering::SeqCst);
         board.seed_metrics().await?;
+        board.load_leads().await?;
         board.restart_grace().await?;
         tokio::spawn(board.clone().lease_timer());
         tokio::spawn(board.clone().maintenance());
@@ -838,18 +844,33 @@ impl<S: Store> Board<S> {
         R: Serialize,
         F: FnOnce(&mut dyn WriteTx, &mut Batch) -> Result<R> + Send + 'static,
     {
+        Ok(self.write_idem_new(caller, idem, f).await?.0)
+    }
+
+    /// As [`Self::write_idem`], and whether this was new work rather than
+    /// the answer to a request already made.
+    async fn write_idem_new<R, F>(
+        &self,
+        caller: &Caller,
+        idem: Option<Idem>,
+        f: F,
+    ) -> Result<(serde_json::Value, bool)>
+    where
+        R: Serialize,
+        F: FnOnce(&mut dyn WriteTx, &mut Batch) -> Result<R> + Send + 'static,
+    {
         let person = caller.actor.person.clone();
         let metrics = self.metrics.clone();
         self.write(move |tx, b| {
             if let Some(v) = idem_check(tx, &person, idem.as_ref())? {
                 metrics.idempotency_hits.fetch_add(1, Ordering::Relaxed);
-                return Ok(v);
+                return Ok((v, false));
             }
             let v = serde_json::to_value(f(tx, b)?).map_err(json_err)?;
             if let Some(idem) = &idem {
                 b.remember(&person, idem, v.clone());
             }
-            Ok(v)
+            Ok((v, true))
         })
         .await
     }
@@ -886,7 +907,7 @@ impl<S: Store> Board<S> {
         self.write_idem(caller, idem, move |tx, b| {
             let m = tx
                 .get_message(&id)?
-                .ok_or_else(|| BoardError::not_found(format!("message {id}")))?;
+                .ok_or_else(|| BoardError::not_found(format!("no message {id}")))?;
             let root = if m.is_root() {
                 m
             } else {
@@ -913,8 +934,14 @@ impl<S: Store> Board<S> {
         req: CreateTaskReq,
     ) -> Result<serde_json::Value> {
         let actor = caller.actor.clone();
-        self.write_idem(caller, idem, move |tx, b| create_in(tx, b, &actor, req))
-            .await
+        let channel = req.channel.clone();
+        let (out, new) = self
+            .write_idem_new(caller, idem, move |tx, b| create_in(tx, b, &actor, req))
+            .await?;
+        if new {
+            self.lead_by_working(caller, &[channel]).await;
+        }
+        Ok(out)
     }
 
     /// `POST /tasks/plan`: many tasks and how they relate, in one commit
@@ -927,51 +954,61 @@ impl<S: Store> Board<S> {
     ) -> Result<serde_json::Value> {
         let actor = caller.actor.clone();
         let order = plan_order(&req)?;
-        self.write_idem(caller, idem, move |tx, b| {
-            let mut ids: HashMap<String, String> = HashMap::new();
-            let mut out: Vec<Option<PlannedTask>> = vec![None; req.tasks.len()];
-            let mut tasks: Vec<Option<PlanTask>> = req.tasks.into_iter().map(Some).collect();
-            for i in order {
-                let t = tasks[i].take().expect("each task is created once");
-                let depends_on = t
-                    .after
-                    .iter()
-                    .map(|a| ids.get(a).cloned().unwrap_or_else(|| a.clone()))
-                    .collect();
-                let channel = t.channel.or_else(|| req.channel.clone()).ok_or_else(|| {
-                    BoardError::invalid(format!("plan task `{}` has no channel", t.key))
-                })?;
-                let created = create_in(
-                    tx,
-                    b,
-                    &actor,
-                    CreateTaskReq {
-                        channel,
-                        text: t.text,
-                        labels: t.labels,
-                        data: t.data,
-                        lease_ms: t.lease_ms,
-                        max_attempts: t.max_attempts,
-                        assignee: t.assignee,
-                        depends_on,
-                        replaces: None,
-                    },
-                )
-                .map_err(|e| {
-                    BoardError::new(e.code, format!("plan task `{}`: {}", t.key, e.message))
-                })?;
-                ids.insert(t.key.clone(), created.task.id.clone());
-                out[i] = Some(PlannedTask {
-                    key: t.key,
-                    task: created,
-                });
-            }
-            Ok(PlanOut {
-                tasks: out.into_iter().flatten().collect(),
-                now: b.now,
+        let channels: Vec<String> = req
+            .tasks
+            .iter()
+            .filter_map(|t| t.channel.clone().or_else(|| req.channel.clone()))
+            .collect();
+        let (out, new) = self
+            .write_idem_new(caller, idem, move |tx, b| {
+                let mut ids: HashMap<String, String> = HashMap::new();
+                let mut out: Vec<Option<PlannedTask>> = vec![None; req.tasks.len()];
+                let mut tasks: Vec<Option<PlanTask>> = req.tasks.into_iter().map(Some).collect();
+                for i in order {
+                    let t = tasks[i].take().expect("each task is created once");
+                    let depends_on = t
+                        .after
+                        .iter()
+                        .map(|a| ids.get(a).cloned().unwrap_or_else(|| a.clone()))
+                        .collect();
+                    let channel = t.channel.or_else(|| req.channel.clone()).ok_or_else(|| {
+                        BoardError::invalid(format!("plan task `{}` has no channel", t.key))
+                    })?;
+                    let created = create_in(
+                        tx,
+                        b,
+                        &actor,
+                        CreateTaskReq {
+                            channel,
+                            text: t.text,
+                            labels: t.labels,
+                            data: t.data,
+                            lease_ms: t.lease_ms,
+                            max_attempts: t.max_attempts,
+                            assignee: t.assignee,
+                            depends_on,
+                            replaces: None,
+                        },
+                    )
+                    .map_err(|e| {
+                        BoardError::new(e.code, format!("plan task `{}`: {}", t.key, e.message))
+                    })?;
+                    ids.insert(t.key.clone(), created.task.id.clone());
+                    out[i] = Some(PlannedTask {
+                        key: t.key,
+                        task: created,
+                    });
+                }
+                Ok(PlanOut {
+                    tasks: out.into_iter().flatten().collect(),
+                    now: b.now,
+                })
             })
-        })
-        .await
+            .await?;
+        if new {
+            self.lead_by_working(caller, &channels).await;
+        }
+        Ok(out)
     }
 
     /// `POST /tasks/claim`: a named task, or the oldest ready one, optionally
@@ -1113,38 +1150,48 @@ impl<S: Store> Board<S> {
         req: SettleReq,
     ) -> Result<serde_json::Value> {
         let actor = caller.actor.clone();
-        self.write_idem(caller, idem, move |tx, b| {
-            let task = b.load(tx, &task_id)?;
-            let now = b.now;
-            let c = req.claim_id.as_str();
-            let d: Decision = match op {
-                Settle::Renew => task.renew(now, c)?,
-                Settle::Complete => task.complete(now, c, req.result)?,
-                Settle::Fail => task.fail(now, c, req.reason.unwrap_or_default())?,
-                Settle::Release => task.release(now, c)?,
-                Settle::Block => task.block(now, c, req.question.unwrap_or_default())?,
-                Settle::Unblock => task.unblock(now, &actor, req.note)?,
-                Settle::Cancel => task.cancel(now, &actor, req.reason)?,
-                Settle::Reopen => {
-                    let open = deps::open_dependencies(&mut b.look(tx), &task.depends_on)?;
-                    task.reopen(now, &actor, open)?
+        let (out, new) = self
+            .write_idem_new(caller, idem, move |tx, b| {
+                let task = b.load(tx, &task_id)?;
+                let now = b.now;
+                let c = req.claim_id.as_str();
+                let d: Decision = match op {
+                    Settle::Renew => task.renew(now, c)?,
+                    Settle::Complete => task.complete(now, c, req.result)?,
+                    Settle::Fail => task.fail(now, c, req.reason.unwrap_or_default())?,
+                    Settle::Release => task.release(now, c)?,
+                    Settle::Block => task.block(now, c, req.question.unwrap_or_default())?,
+                    Settle::Unblock => task.unblock(now, &actor, req.note)?,
+                    Settle::Cancel => task.cancel(now, &actor, req.reason)?,
+                    Settle::Reopen => {
+                        let open = deps::open_dependencies(&mut b.look(tx), &task.depends_on)?;
+                        task.reopen(now, &actor, open)?
+                    }
+                };
+                if d.replayed {
+                    return Ok(SettleOut {
+                        task: task.at(now),
+                        replayed: true,
+                        now,
+                    });
                 }
-            };
-            if d.replayed {
-                return Ok(SettleOut {
-                    task: task.at(now),
-                    replayed: true,
+                let after = b.task(Some(&task), &d.events, &actor)?;
+                Ok(SettleOut {
+                    task: after,
+                    replayed: false,
                     now,
-                });
-            }
-            let after = b.task(Some(&task), &d.events, &actor)?;
-            Ok(SettleOut {
-                task: after,
-                replayed: false,
-                now,
+                })
             })
-        })
-        .await
+            .await?;
+        // Answering a question is leading's work too.
+        if new
+            && matches!(op, Settle::Unblock)
+            && out["replayed"] != true
+            && let Some(ch) = out.pointer("/task/channel").and_then(|c| c.as_str())
+        {
+            self.lead_by_working(caller, &[ch.to_string()]).await;
+        }
+        Ok(out)
     }
 
     // ---------- the lease timer and restart grace ----------
@@ -1217,6 +1264,161 @@ impl<S: Store> Board<S> {
         self.metrics.render(&live, self.cfg.metrics_channels)
     }
 
+    // ---------- leads (26.4) ----------
+
+    async fn load_leads(&self) -> Result<()> {
+        let mut leads = self.leads.lock().await;
+        let mut after = 0;
+        loop {
+            let mut f = EventFilter::after(after, EVENTS_PAGE_MAX);
+            f.types = LeadEvent::TYPES.iter().map(|t| t.to_string()).collect();
+            let page = self.store.read_events(&f).await?;
+            for e in &page.events {
+                let le: LeadEvent = serde_json::from_value(e.data.clone()).map_err(|err| {
+                    BoardError::internal(format!("lead event at {}: {err}", e.position))
+                })?;
+                leads.apply(&le, e.at);
+            }
+            match page.events.last() {
+                Some(last) => after = last.position,
+                None => break,
+            }
+        }
+        Ok(())
+    }
+
+    /// Decide with `f` against the current leads, append what it returns,
+    /// and fold it in once committed.
+    async fn lead_write<F>(&self, caller: &Caller, f: F) -> Result<Vec<LeadEvent>>
+    where
+        F: FnOnce(&Leads, Millis) -> Result<Vec<LeadEvent>>,
+    {
+        let mut leads = self.leads.lock().await;
+        let now = self.now();
+        let evs = f(&leads, now)?;
+        if evs.is_empty() {
+            return Ok(evs);
+        }
+        let actor = caller.actor.to_string();
+        let out = evs.clone();
+        let at = self
+            .write(move |_, b| {
+                for e in &out {
+                    let meta = EventMeta {
+                        channel: Some(e.channel().to_string()),
+                        ..Default::default()
+                    };
+                    let data = serde_json::to_value(e).map_err(json_err)?;
+                    let ne = NewEvent::new(e.event_type(), data, actor.clone(), b.now, meta);
+                    b.push(lead_stream(e.channel()), ExpectedVersion::Any, vec![ne]);
+                }
+                Ok(b.now)
+            })
+            .await?;
+        for e in &evs {
+            leads.apply(e, at);
+        }
+        Ok(evs)
+    }
+
+    /// Working is leading (25, 26.4): posting tasks or answering a question
+    /// makes the caller lead those channels, or renews the lead they hold,
+    /// unless someone else leads. A worker doing a task posts as part of
+    /// that task and never takes the lead. Best effort: the work is already
+    /// recorded, so a failure here only leaves the lead as it was.
+    async fn lead_by_working(&self, caller: &Caller, channels: &[String]) {
+        if channels.is_empty() || self.holds_a_task(&caller.actor).await {
+            return;
+        }
+        let who = caller.actor.clone();
+        let mut seen: Vec<&String> = channels.iter().collect();
+        seen.sort();
+        seen.dedup();
+        for ch in seen {
+            let r = self
+                .lead_write(caller, |l, now| l.by_working(ch, &who, now))
+                .await;
+            if let Err(e) = r {
+                tracing::warn!("lead for {ch} not updated: {}", e.message);
+            }
+        }
+    }
+
+    /// True if `who` holds a live claim on some task: a worker at work.
+    async fn holds_a_task(&self, who: &Actor) -> bool {
+        let now = self.now();
+        for id in self.store.claimed_tasks().await.unwrap_or_default() {
+            if let Ok(Some(t)) = self.store.get_task(&id).await
+                && t.task
+                    .claim
+                    .as_ref()
+                    .is_some_and(|c| &c.holder == who && c.expires_at > now)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The caller leads `channel` from now (26.4). `take` takes over a live
+    /// lead. Answers with the lead as it stands.
+    pub async fn claim_lead(
+        &self,
+        caller: &Caller,
+        channel: &str,
+        lease_ms: Option<i64>,
+        take: bool,
+    ) -> Result<Lead> {
+        let who = caller.actor.clone();
+        let ch = cork_core::normalize_channel(channel)?;
+        self.lead_write(caller, |l, now| l.claim(&ch, &who, lease_ms, take, now))
+            .await?;
+        self.lead_of(&ch)
+            .await
+            .ok_or_else(|| BoardError::internal("lead not recorded"))
+    }
+
+    pub async fn renew_lead(
+        &self,
+        caller: &Caller,
+        channel: &str,
+        lease_ms: Option<i64>,
+    ) -> Result<Lead> {
+        let who = caller.actor.clone();
+        let ch = cork_core::normalize_channel(channel)?;
+        self.lead_write(caller, |l, now| {
+            Ok(vec![l.renew(&ch, &who, lease_ms, now)?])
+        })
+        .await?;
+        self.lead_of(&ch)
+            .await
+            .ok_or_else(|| BoardError::internal("lead not recorded"))
+    }
+
+    /// Let go of `channel`. Not leading it is fine: nothing is written.
+    pub async fn release_lead(&self, caller: &Caller, channel: &str) -> Result<bool> {
+        let who = caller.actor.clone();
+        let ch = cork_core::normalize_channel(channel)?;
+        let evs = self
+            .lead_write(caller, |l, now| {
+                Ok(l.release(&ch, &who, now)?.into_iter().collect())
+            })
+            .await?;
+        Ok(!evs.is_empty())
+    }
+
+    /// Who leads `channel` now: its own lead, or one over it.
+    pub async fn lead_of(&self, channel: &str) -> Option<Lead> {
+        let now = self.now();
+        self.leads.lock().await.of(channel, now).cloned()
+    }
+
+    /// Every live lead, by channel.
+    pub async fn leads(&self) -> Vec<Lead> {
+        let now = self.now();
+        self.leads.lock().await.live(now).cloned().collect()
+    }
+
     async fn restart_grace(&self) -> Result<()> {
         let ids = self.store.claimed_tasks().await?;
         for chunk in ids.chunks(EXPIRE_BATCH) {
@@ -1286,19 +1488,21 @@ impl<S: Store> Board<S> {
     }
 
     pub async fn channels(&self) -> Result<ChannelsOut> {
+        let list = self.store.list_channels().await?;
+        let now = self.now();
+        let leads = self.leads.lock().await;
         Ok(ChannelsOut {
-            channels: self
-                .store
-                .list_channels()
-                .await?
+            channels: list
                 .into_iter()
                 .map(|c| ChannelOut {
+                    lead: leads.of(&c.path, now).cloned(),
                     path: c.path,
                     threads: c.threads,
                     messages: c.messages,
                     last_position: c.last_position,
                 })
                 .collect(),
+            leads: leads.live(now).cloned().collect(),
         })
     }
 
@@ -1341,7 +1545,7 @@ impl<S: Store> Board<S> {
             .store
             .get_message(id, now)
             .await?
-            .ok_or_else(|| BoardError::not_found(format!("message {id}")))?;
+            .ok_or_else(|| BoardError::not_found(format!("no message {id}")))?;
         let root = self
             .root_out(&m.thread_id, now)
             .await?
@@ -1383,7 +1587,7 @@ impl<S: Store> Board<S> {
                 .store
                 .get_task(id)
                 .await?
-                .ok_or_else(|| BoardError::not_found(format!("task {id}")))?
+                .ok_or_else(|| BoardError::not_found(format!("no task {id}")))?
                 .task
                 .at(now),
             Some(pos) => {
@@ -1395,7 +1599,7 @@ impl<S: Store> Board<S> {
                     .collect();
                 if events.is_empty() {
                     return Err(BoardError::not_found(format!(
-                        "task {id} at position {pos}"
+                        "no task {id} at position {pos}"
                     )));
                 }
                 fold(&events)?
@@ -1404,7 +1608,7 @@ impl<S: Store> Board<S> {
         let root = self
             .root_out(id, now)
             .await?
-            .ok_or_else(|| BoardError::not_found(format!("task {id}")))?;
+            .ok_or_else(|| BoardError::not_found(format!("no task {id}")))?;
         let view = self.dependency_view(&task, now).await?;
         let stuck = deps::is_stuck(task.state, &view);
         let dependents = self.dependents_of(&task.id, now).await?;
@@ -1425,7 +1629,7 @@ impl<S: Store> Board<S> {
             .get_task(id)
             .await?
             .map(|t| t.task)
-            .ok_or_else(|| BoardError::not_found(format!("task {id}")))
+            .ok_or_else(|| BoardError::not_found(format!("no task {id}")))
     }
 
     /// The newest task in `id`'s replacement chain.
@@ -1507,7 +1711,7 @@ impl<S: Store> Board<S> {
     pub async fn history(&self, id: &str) -> Result<HistoryOut> {
         let events = self.history_events(id).await?;
         if events.is_empty() {
-            return Err(BoardError::not_found(format!("task {id}")));
+            return Err(BoardError::not_found(format!("no task {id}")));
         }
         Ok(HistoryOut {
             events: events.iter().map(event_out).collect(),

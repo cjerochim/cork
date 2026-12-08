@@ -8,26 +8,26 @@ use common::*;
 #[test]
 fn after_show_list_and_dependency_results() {
     let e = Env::new();
-    let a = e.ok(&["tasks", "create", "work", "write the schema"]);
-    let x = e.ok(&["tasks", "create", "work", "flaky step"]);
-    let b = e.ok(&[
-        "tasks",
+    let a = e.post(&["task", "create", "jobs", "write the schema"]);
+    let x = e.post(&["task", "create", "jobs", "flaky step"]);
+    let b = e.post(&[
+        "task",
         "create",
-        "work",
+        "jobs",
         "use it",
         "--after",
         &format!("{a},{x}"),
     ]);
     assert_eq!(e.state(&b), "waiting");
     // Claiming it by id is refused, naming what it waits on.
-    let out = e.run(&["--as", "w", "tasks", "claim", &b]);
+    let out = e.run(&["--as", "w", "task", "claim", &b]);
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains(&a));
 
     e.ok(&[
         "--as",
         "wa",
-        "tasks",
+        "task",
         "run",
         &a,
         "--",
@@ -35,34 +35,39 @@ fn after_show_list_and_dependency_results() {
         "-c",
         "echo schema-v2 > $CORK_RESULT",
     ]);
-    e.expect(8, &["--as", "wx", "tasks", "run", &x, "--", "false"]);
-    let shown = e.ok(&["tasks", "show", &b]);
-    assert!(shown.contains("Waiting on:"), "{shown}");
-    assert!(shown.contains("[stuck]"), "{shown}");
-    let stuck = e.json(&["tasks", "list", "--stuck"]);
+    e.expect(8, &["--as", "wx", "task", "run", &x, "--", "false"]);
+    let shown = e.ok(&["task", "show", &b]);
+    assert!(shown.contains("Waits for"), "{shown}");
+    assert!(shown.contains("(stuck)"), "{shown}");
+    let stuck = e.json(&["task", "list", "--stuck"]);
     assert_eq!(stuck["tasks"][0]["id"], b.as_str());
-    let on = e.json(&["tasks", "list", "--waiting-on", &a]);
+    let on = e.json(&["task", "list", "--waiting-on", &a]);
     assert_eq!(on["tasks"][0]["id"], b.as_str());
 
     // A retry takes x's place; b is no longer stuck and readies when it completes.
-    let x2 = e.ok(&[
-        "tasks",
+    let x2 = e.post(&[
+        "task",
         "create",
-        "work",
+        "jobs",
         "flaky step, again",
         "--replaces",
         &x,
     ]);
-    let shown = e.ok(&["tasks", "show", &x]);
-    assert!(shown.contains(&format!("Replaced by: {x2}")), "{shown}");
-    assert!(!e.ok(&["tasks", "show", &b]).contains("[stuck]"));
-    e.ok(&["--as", "wx", "tasks", "run", &x2, "--", "true"]);
+    let shown = e.ok(&["task", "show", &x]);
+    assert!(
+        shown
+            .lines()
+            .any(|l| l.contains("Replaced by") && l.contains(&x2)),
+        "{shown}"
+    );
+    assert!(!e.ok(&["task", "show", &b]).contains("(stuck)"));
+    e.ok(&["--as", "wx", "task", "run", &x2, "--", "true"]);
     assert_eq!(e.state(&b), "ready");
 
     // The worker on b gets both results in CORK_DEPENDENCIES.
     let deps = e.home().join("deps.json");
     let script = format!("cp \"$CORK_DEPENDENCIES\" {}", deps.display());
-    e.ok(&["--as", "wb", "tasks", "run", &b, "--", "sh", "-c", &script]);
+    e.ok(&["--as", "wb", "task", "run", &b, "--", "sh", "-c", &script]);
     let v: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&deps).unwrap()).unwrap();
     assert_eq!(v[0]["task_id"], a.as_str());
@@ -75,7 +80,7 @@ fn after_show_list_and_dependency_results() {
 #[test]
 fn plan_files() {
     let e = Env::new();
-    let existing = e.ok(&["tasks", "create", "work", "already there"]);
+    let existing = e.post(&["task", "create", "jobs", "already there"]);
     let plan = e.home().join("plan.json");
     std::fs::write(
         &plan,
@@ -92,8 +97,8 @@ fn plan_files() {
     )
     .unwrap();
     let p = plan.to_str().unwrap();
-    let first = e.json(&["tasks", "create", "work", "--file", p]);
-    let again = e.json(&["tasks", "create", "work", "--file", p]);
+    let first = e.json(&["task", "create", "jobs", "--file", p]);
+    let again = e.json(&["task", "create", "jobs", "--file", p]);
     assert_eq!(
         first["tasks"], again["tasks"],
         "the plan's key makes resending a no-op"
@@ -102,22 +107,19 @@ fn plan_files() {
     assert_eq!(tasks.len(), 3);
     assert_eq!(tasks[0]["task"]["state"], "ready");
     assert_eq!(tasks[1]["task"]["state"], "waiting");
-    let text = e.ok(&["tasks", "list", "--state", "waiting"]);
-    assert_eq!(text.lines().count(), 2, "{text}");
+    let text = e.ok(&["task", "list", "--state", "waiting"]);
+    assert_eq!(text.lines().count(), 3, "a header and two tasks: {text}");
     // A cycle is refused and writes nothing.
     std::fs::write(
         &plan,
         r#"{ "tasks": [ { "key": "a", "text": "a", "after": ["b"] }, { "key": "b", "text": "b", "after": ["a"] } ] }"#,
     )
     .unwrap();
-    let out = e.run(&["tasks", "create", "work", "--file", p]);
+    let out = e.run(&["task", "create", "jobs", "--file", p]);
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("cycle"));
     assert_eq!(
-        e.json(&["tasks", "list"])["tasks"]
-            .as_array()
-            .unwrap()
-            .len(),
+        e.json(&["task", "list"])["tasks"].as_array().unwrap().len(),
         4
     );
 }

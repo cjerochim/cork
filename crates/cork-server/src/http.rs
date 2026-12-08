@@ -112,6 +112,7 @@ pub fn router<S: Store>(app: AppState<S>) -> Router {
         .route("/whoami", get(whoami::<S>))
         .route("/channels", get(channels::<S>))
         .route("/channels/{channel}/messages", post(post_message::<S>))
+        .route("/channels/{channel}/{op}", post(lead_op::<S>))
         .route("/threads/{id}/replies", post(reply::<S>))
         .route("/threads/{id}", get(thread::<S>))
         .route("/messages", get(messages::<S>))
@@ -204,7 +205,7 @@ async fn guard<S: Store>(State(app): State<AppState<S>>, mut req: Request, next:
                 None => {
                     return err(
                         ErrorCode::Unauthorized,
-                        "the session has ended: run `cork inspect` again",
+                        "the session has ended: run `cork board open` again",
                     )
                     .into_response();
                 }
@@ -348,6 +349,50 @@ async fn post_message<S: Store>(
     let w = write_req(c, &method, uri.path(), &headers, raw)?;
     let req: PostMessage = body(&w.body)?;
     Ok(Json(app.board.post(&w.caller, w.idem, channel, req).await?))
+}
+
+/// `claim`, `renew` or `release` a channel's lead (26.4).
+async fn lead_op<S: Store>(
+    State(app): State<AppState<S>>,
+    Extension(c): Extension<Caller>,
+    Path((channel, op)): Path<(String, String)>,
+    method: Method,
+    uri: axum::http::Uri,
+    headers: HeaderMap,
+    raw: Bytes,
+) -> ApiResult<Json<LeadOut>> {
+    let w = write_req(c, &method, uri.path(), &headers, raw)?;
+    let req: LeadReq = body(&w.body)?;
+    let channel = cork_core::normalize_channel(&channel)?;
+    let mut released = None;
+    let lead = match op.as_str() {
+        "claim" => Some(
+            app.board
+                .claim_lead(&w.caller, &channel, req.lease_ms, req.take)
+                .await?,
+        ),
+        "renew" => Some(
+            app.board
+                .renew_lead(&w.caller, &channel, req.lease_ms)
+                .await?,
+        ),
+        "release" => {
+            released = Some(app.board.release_lead(&w.caller, &channel).await?);
+            app.board.lead_of(&channel).await
+        }
+        _ => {
+            return Err(err(
+                ErrorCode::NotFound,
+                format!("no channel operation `{op}`"),
+            ));
+        }
+    };
+    Ok(Json(LeadOut {
+        channel,
+        lead,
+        released,
+        now: app.board.now(),
+    }))
 }
 
 async fn reply<S: Store>(
@@ -693,8 +738,8 @@ struct StatsQ {
     by: Option<String>,
 }
 
-/// `cork stats` as JSON, on the server, so the page shows the same numbers
-/// (20.7). It replays the whole log, like `cork stats` does.
+/// `cork board stats` as JSON, on the server, so the page shows the same numbers
+/// (20.7). It replays the whole log, like `cork board stats` does.
 async fn stats<S: Store>(
     State(app): State<AppState<S>>,
     Query(q): Query<StatsQ>,
@@ -770,7 +815,7 @@ async fn redeem<S: Store>(
         .ok_or_else(|| {
             err(
                 ErrorCode::Unauthorized,
-                "that sign-in code is used up or has expired: run `cork inspect` again",
+                "that sign-in code is used up or has expired: run `cork board open` again",
             )
         })?;
     let mut r = Json(SessionOut {

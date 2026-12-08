@@ -1,4 +1,4 @@
-//! `cork tasks run`: claim a task, run a command, hold the lease while it
+//! `cork task run`: claim a task, run a command, hold the lease while it
 //! runs, and settle from its exit (HANDOFF 9).
 //!
 //! The wrapper keeps the claim in memory only. It never compares its clock
@@ -8,6 +8,7 @@ use crate::usage::{self, Parser};
 use cork_api::{ClaimOut, ClaimOutcome, ClaimReq, PostMessage, SettleReq};
 use cork_client::home::{Connect, reconnect};
 use cork_client::{Client, ClientError};
+use cork_core::task::TaskState;
 use serde_json::Value;
 use std::process::ExitStatus;
 use std::sync::{Arc, Mutex};
@@ -41,8 +42,8 @@ pub struct RunOpts {
     pub json: bool,
     /// Read usage from the command's output with this parser (18.2).
     pub usage: Option<Parser>,
-    /// The built-in skill to hand over as `$CORK_SKILL` (22). `None`: `lead`
-    /// for a task in `features/`, else `worker`.
+    /// The built-in skill to hand over as `$CORK_SKILL` (22). `None`:
+    /// `worker`.
     pub skill: Option<String>,
     /// Cork's home, where the projects and their copies are (23).
     pub home: std::path::PathBuf,
@@ -118,8 +119,14 @@ pub async fn run(conn: Connect, client: Client, o: RunOpts) -> i32 {
         let c = match claimed {
             Ok(c) => c,
             Err(e) => {
-                eprintln!("cork: {e}");
-                return e.exit_code();
+                crate::out::error(&e.message);
+                // Someone else got there first: the task was taken, settled
+                // or removed between being offered and claimed. Nothing for
+                // this worker to do, which is not a failure.
+                return match e.code.as_str() {
+                    "invalid_state" | "not_found" | "forbidden" => exit::NOTHING_READY,
+                    _ => e.exit_code(),
+                };
             }
         };
         match c.outcome {
@@ -209,12 +216,8 @@ async fn run_one(
     let _ = std::fs::write(&result_file, b"");
     let usage_file = dir.join("usage.json");
     // The skill, from the binary: every agent gets it the same way (22).
-    let skill = cork_core::skills::get(
-        o.skill
-            .as_deref()
-            .unwrap_or_else(|| cork_core::skills::default_for_channel(&task.channel)),
-    )
-    .expect("skill name checked when parsing the command line");
+    let skill = cork_core::skills::get(o.skill.as_deref().unwrap_or(cork_core::skills::WORKER))
+        .expect("skill name checked when parsing the command line");
     let skill_file = dir.join("SKILL.md");
     let _ = std::fs::write(&skill_file, skill.text);
     let previous = if attempt > 1 {
@@ -251,8 +254,10 @@ async fn run_one(
         Ok(None) => None,
         Ok(Some((project, folder))) => {
             let (home, id) = (o.home.clone(), task.id.clone());
+            // The copy starts with the work of the tasks it waited on (26.5).
+            let deps: Vec<String> = c.dependencies.iter().map(|d| d.head.clone()).collect();
             match tokio::task::spawn_blocking(move || {
-                crate::projects::prepare(&home, &project, &folder, &id, attempt)
+                crate::projects::prepare(&home, &project, &folder, &id, attempt, &deps)
             })
             .await
             .unwrap_or_else(|e| Err(e.to_string()))
@@ -285,6 +290,9 @@ async fn run_one(
         cmd.current_dir(&p.cwd)
             .env("CORK_PROJECT", &p.project)
             .env("CORK_FOLDER", &p.folder);
+        if !p.unmerged.is_empty() {
+            cmd.env("CORK_UNMERGED", p.unmerged.join(" "));
+        }
     }
     if let Some(p) = &previous {
         cmd.env("CORK_PREVIOUS", p);
@@ -306,7 +314,10 @@ async fn run_one(
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("cork: could not start {}: {e}", o.command[0]);
+            crate::out::complain(
+                crate::out::Mark::Fail,
+                &format!("could not start {}: {e}", o.command[0]),
+            );
             let reason = format!("could not start `{}`: {e}", o.command[0]);
             return finish_fail(conn, client, &held, reason, exit::COMMAND_FAILED).await;
         }
@@ -442,16 +453,20 @@ async fn run_one(
         Ended::Lost => {
             stop(&mut child).await;
             report.post(client, &held, "lost", None, None).await;
-            eprintln!(
-                "cork: the claim on {} was lost; stopped the command",
-                held.task_id
+            crate::out::complain(
+                crate::out::Mark::Fail,
+                &format!(
+                    "the claim on {} was lost, so the command was stopped",
+                    held.task_id
+                ),
             );
             exit::CLAIM_LOST
         }
         Ended::DaemonLost => {
             stop(&mut child).await;
-            eprintln!(
-                "cork: the daemon stayed unreachable until the lease was nearly over; stopped the command"
+            crate::out::complain(
+                crate::out::Mark::Fail,
+                "the board stayed unreachable until the lease was nearly over, so the command was stopped",
             );
             exit::DAEMON_LOST
         }
@@ -475,8 +490,54 @@ async fn run_one(
             code
         }
     };
+    if let Some(p) = &place {
+        tidy_after(client, &o.home, p, &task.channel).await;
+    }
     let _ = std::fs::remove_dir_all(&dir);
     code
+}
+
+/// Once nothing in the task's channel is open any more, tidy the project's
+/// copies and the branches whose work another branch holds (26.5). Best
+/// effort: tidying never changes how the run ends.
+async fn tidy_after(
+    client: &Client,
+    home: &std::path::Path,
+    place: &crate::projects::Place,
+    channel: &str,
+) {
+    let Ok(tasks) = crate::watch::tasks(client, channel, None).await else {
+        return;
+    };
+    let open = tasks.iter().any(|t| {
+        matches!(
+            t.state,
+            TaskState::Waiting | TaskState::Ready | TaskState::Claimed | TaskState::Blocked
+        )
+    });
+    if open {
+        return;
+    }
+    let settled: Vec<crate::projects::Settled> = tasks
+        .into_iter()
+        .map(|t| crate::projects::Settled {
+            completed: t.state == TaskState::Completed,
+            id: t.id,
+        })
+        .collect();
+    let (home, project, folder) = (
+        home.to_path_buf(),
+        place.project.clone(),
+        place.folder.clone(),
+    );
+    let done = tokio::task::spawn_blocking(move || {
+        crate::projects::tidy(&home, &project, &folder, &settled)
+    })
+    .await
+    .unwrap_or_default();
+    for d in done {
+        crate::out::complain(crate::out::Mark::Ok, &format!("tidied {channel}: {d}"));
+    }
 }
 
 /// Posts the attempt's usage reply (18.2) just before the wrapper settles.
@@ -544,19 +605,27 @@ impl Report {
                     tokio::time::sleep(Duration::from_millis(300)).await;
                 }
                 Err(e) => {
-                    eprintln!("cork: could not post usage for {}: {e}", self.task);
+                    crate::out::warn(
+                        &format!("could not post usage for {}: {e}", self.task),
+                        None,
+                    );
                     return;
                 }
             }
         }
-        eprintln!("cork: could not post usage for {}", self.task);
+        crate::out::warn(&format!("could not post usage for {}", self.task), None);
     }
 }
 
 /// The task cannot start here (no folder for its project): block it with
 /// the reason, so a person sees it under "Needs you".
 async fn block_unready(conn: &Connect, client: &mut Client, held: &Held, why: String) -> i32 {
-    eprintln!("cork: {} blocked: {why}", held.task_id);
+    let (what, then) = why.split_once("; ").unwrap_or((&why, ""));
+    let then = crate::out::capital(then);
+    crate::out::warn(
+        &format!("{} is blocked: {what}", held.task_id),
+        (!then.is_empty()).then_some(then.as_str()),
+    );
     let req = SettleReq {
         claim_id: held.claim_id.clone(),
         question: Some(why),
@@ -602,14 +671,20 @@ async fn finish(
                 }
             }
             Err(e) if e.is_transient() => {
-                eprintln!("cork: could not {op} {}: {e}", held.task_id);
+                crate::out::complain(
+                    crate::out::Mark::Fail,
+                    &format!("could not {op} {}: {e}", held.task_id),
+                );
                 return exit::DAEMON_LOST;
             }
             Err(e) => {
                 if blocked_by_us(client, held).await {
                     return exit::BLOCKED;
                 }
-                eprintln!("cork: could not {op} {}: {e}", held.task_id);
+                crate::out::complain(
+                    crate::out::Mark::Fail,
+                    &format!("could not {op} {}: {e}", held.task_id),
+                );
                 return if e.code == "claim_lost" {
                     exit::CLAIM_LOST
                 } else {

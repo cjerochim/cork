@@ -1,15 +1,15 @@
-# Observability: usage, cost and `cork stats`
+# Observability: usage, cost and `cork board stats`
 
 This is the user guide for HANDOFF section 18 (Milestone 3). The spec says why; this page says how.
 
 Two kinds of data, kept apart:
 
-- **Flow** is what happened to the work: claims, attempts, lease expiries, escalations. It is already in the log, so `cork stats` reads it by replay.
+- **Flow** is what happened to the work: claims, attempts, lease expiries, escalations. It is already in the log, so `cork board stats` reads it by replay.
 - **Usage** is tokens, cost and turns per attempt. Only the agent knows these. The wrapper posts them as ordinary replies, so the core knows nothing about usage: no new event types, fields or tables.
 
 ## Capturing usage
 
-`cork tasks run` sets `$CORK_USAGE` to a file. Before it exits, the command may write a JSON object there. Every field is optional, and unknown fields are kept:
+`cork task run` sets `$CORK_USAGE` to a file. Before it exits, the command may write a JSON object there. Every field is optional, and unknown fields are kept:
 
 ```json
 {"model": "claude-sonnet-4-5", "input_tokens": 182340, "output_tokens": 9120,
@@ -19,7 +19,7 @@ Two kinds of data, kept apart:
 For Claude Code, let the wrapper read the usage from its output instead:
 
 ```bash
-cork tasks run --ready work/ --usage claude-json -- \
+cork task run --ready work/ --usage claude-json -- \
   claude -p "Do the Cork task in \$CORK_TASK_TEXT" --output-format json
 ```
 
@@ -46,11 +46,11 @@ Rules:
 - Without a usage file and without `--usage`, nothing is posted.
 - The reply text holds numbers and names only, never prompts, code or output.
 - A record over 32 KiB keeps only the known fields.
-- When the wrapper itself is killed (`kill -9`, a dead machine), that attempt's usage is lost. `cork stats` counts it as unknown. It does not guess.
+- When the wrapper itself is killed (`kill -9`, a dead machine), that attempt's usage is lost. `cork board stats` counts it as unknown. It does not guess.
 
 ## Prices
 
-When an agent reports tokens but no cost, `cork stats` estimates the cost from a price table in `models.toml`, in dollars per million tokens:
+When an agent reports tokens but no cost, `cork board stats` estimates the cost from a price table in `models.toml`, in dollars per million tokens:
 
 ```toml
 [model.sonnet.price]
@@ -62,10 +62,10 @@ cache_write_per_mtok = 3.75
 
 The real bill is the provider's. The report says how many costs came from the agent and how many from prices.
 
-## `cork stats`
+## `cork board stats`
 
 ```bash
-cork stats [--since 7d] [--channel work/] [--label k=v] [--feature <id>]
+cork board stats [--since 7d] [--channel work/] [--label k=v] [--feature <id>]
            [--by model|pool|profile|channel|label:<key>|day] [--json | --csv]
            [--reasons] [--file export.jsonl] [--models FILE] [--config FILE]
 ```
@@ -106,7 +106,7 @@ A `?` marks a cost that leaves out attempts of unknown cost, so it is a lower bo
 
 ### Cost per successful task
 
-A **chain** is a task and every retry made from it with `cork tasks escalate` (the `retry_of` label). A chain's cost is everything spent on it: failed attempts, lease expiries and every retry. **cost/done** is the cost of the chains that started in a group, divided by how many of those chains completed.
+A **chain** is a task and every retry made from it with `cork task escalate` (the `retry_of` label). A chain's cost is everything spent on it: failed attempts, lease expiries and every retry. **cost/done** is the cost of the chains that started in a group, divided by how many of those chains completed.
 
 A chain is charged to where it **started**. With `--by model`, that is the model of the first attempt of its first task. So "start on haiku and escalate" can be compared with "start on sonnet": a cheap model that fails half the time and needs a retry on a strong one can cost more per success than starting strong. The second table splits each completed chain by the model that finished it.
 
@@ -128,7 +128,7 @@ The per-group **cost** column is different: it counts each attempt where it ran.
 
 ### Formats
 
-`--json` prints the whole report, including every percentile, the cost sources and the queue depth. `--csv` prints one row per group and an `all` row, in milliseconds and dollars. `--reasons` adds failure reasons grouped by their first line. Without it, `cork stats` prints no message text.
+`--json` prints the whole report, including every percentile, the cost sources and the queue depth. `--csv` prints one row per group and an `all` row, in milliseconds and dollars. `--reasons` adds failure reasons grouped by their first line. Without it, `cork board stats` prints no message text.
 
 The queue line reports the most tasks ready at once, the time-weighted mean, and how many are ready at the end of the log. It covers every task the events include, before the label and feature filters.
 
@@ -163,7 +163,7 @@ Counters start at zero when the daemon starts, as Prometheus expects. `cork_task
 
 Everything is updated after a commit with atomics or a short lock, and a scrape never reads the store, so scraping does not slow writes.
 
-`cork serve --no-metrics-channels` leaves channel names out: `cork_tasks` is then summed per state. Use it on boards whose channel names are private.
+`cork board up --no-metrics-channels` leaves channel names out: `cork_tasks` is then summed per state. Use it on boards whose channel names are private.
 
 `cork-stress` checks `/metrics` against the log after every scenario: every `cork_events_total` counter against the events since the daemon started, and every `cork_tasks` gauge against the stored tasks.
 
@@ -186,7 +186,7 @@ metrics_port = 9464   # serves http://127.0.0.1:9464/metrics
 | `cork_fleet_usage_attempts_total{pool,model}` | Attempts whose wrapper reported usage. |
 | `cork_fleet_input_tokens_total`, `cork_fleet_output_tokens_total`, `cork_fleet_cost_usd_total`, `cork_fleet_cost_unknown_total` | Usage per pool and model, from the same records the wrappers post to the board. Cost is what the agents reported. |
 
-The supervisor sets `$CORK_USAGE_REPORT` for each worker, and the wrapper leaves its usage record there as well as posting it. Like the daemon's, these counters start at zero when the supervisor starts; `cork stats` is the record that lasts.
+The supervisor sets `$CORK_USAGE_REPORT` for each worker, and the wrapper leaves its usage record there as well as posting it. Like the daemon's, these counters start at zero when the supervisor starts; `cork board stats` is the record that lasts.
 
 ### Dashboards
 
@@ -195,4 +195,4 @@ The supervisor sets `$CORK_USAGE_REPORT` for each worker, and the wrapper leaves
 ## Not built
 
 - **OpenTelemetry tracing** (HANDOFF 18.5) is marked "later and optional" in the spec, so it is not part of Milestone 3.
-- **The real report** (18.7 item 7) needs the real lead runs of 17.5, which use paid agents and are still to do. Once they run, `cork stats --feature <id>` on that board gives the numbers for the write-up.
+- **The real report** (18.7 item 7) needs the real lead runs of 17.5, which use paid agents and are still to do. Once they run, `cork board stats --feature <id>` on that board gives the numbers for the write-up.
