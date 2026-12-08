@@ -22,7 +22,7 @@ Read this file first. Then start at "Milestone 1".
 
 **Added 2026-11-30, built:** teams: a team per folder, one board for everything. The board stays a plain noticeboard; you start a named team (a mix of models defined once in `~/.config/cork/teams.toml`, or in the project's own `cork.toml`) inside a folder, and it only works there. Replaces `cork projects add` and the global fleet of 23 (24).
 
-**Added 2026-12-08, planned, not built:** the board, redesigned: All projects › Project › Channel › Task, a calmer board with four columns, a full page per task with a reusable Discussion, a Workers page, ⌘K Find, and answering from the page (27). Design locked with Chris on 2026-12-08; four decisions open in 27.16.
+**Added 2026-12-08, planned, not built:** the board, redesigned: All projects › Project › Channel › Task, a calmer board with four columns, a full page per task with a reusable Discussion, a Workers page, ⌘K Find, and answering from the page (27). Design locked and the four decisions in 27.16 agreed with Chris on 2026-12-08.
 
 **Added 2026-11-27, planned, not built:** task dependencies and the `waiting` state, in the core (6.8). Signed off by Chris on 2026-11-27, including both decisions in 6.8.10.
 
@@ -2446,11 +2446,13 @@ Fold tests extend `ui/test/` with recorded dummy-worker logs. No test runs a pai
 5. **A read session** still gets `forbidden` on every `POST`.
 6. **An operate session** can answer, note, retry and cancel, and nothing else. A write without `X-Cork-UI` or with another `Origin` is refused.
 7. **An answer from the page** unblocks the task, and the worker sees it as a reply. Tested with a dummy worker.
-8. The page stays within its size budget (27.16) and `cargo build` still needs nothing beyond Rust.
+8. The page stays under 90 KB compressed (27.16) and `cargo build` still needs nothing beyond Rust.
 
-### 27.16 Decisions for Chris
+### 27.16 Decided with Chris
 
-1. **Write session by default?** Recommended: `cork inspect` signs in with `operate`, and `cork inspect --read-only` keeps today's read session, since a local board is yours anyway.
-2. **Suggested replies:** add `--option` to `cork task block` now (step 7), or show no pills for now?
-3. **Size budget:** raise it from 60 KB to **90 KB** compressed for the larger page (today: about 25 KB).
-4. **Old pages:** remove 20's Events and Cost pages, the event strip and the pools roster once their replacements land (step 3)?
+Chris agreed to all four on 2026-12-08.
+
+1. **Write by default.** `cork inspect` signs in with `operate`. `cork inspect --read-only` keeps a read session.
+2. **Suggested replies:** `cork task block` gains `--option` in build step 7.
+3. **Size budget:** 90 KB compressed for everything (was 60 KB in 20.5).
+4. **Old pages go:** 20's Events and Cost pages, the event strip and the pools roster are removed once their replacements land (step 3).
