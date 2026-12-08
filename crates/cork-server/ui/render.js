@@ -56,7 +56,6 @@ export function ago(ms, now) {
   if (s < 86400) return `${Math.round(s / 3600)}h ago`;
   return `${Math.round(s / 86400)}d ago`;
 }
-const left = (ms) => (ms < 60_000 ? `${Math.ceil(ms / 1000)}s` : `${Math.round(ms / 60_000)}m`);
 
 function initials(p) {
   const parts = String(p).split(/[-_.]/).filter(Boolean);
@@ -65,47 +64,32 @@ function initials(p) {
   return (a + b).toUpperCase();
 }
 
-function avatar(worker, cls) {
+function avatar(worker) {
   if (!worker) return '<span class="av-none" title="Nobody holds it"></span>';
-  return `<span class="av ${cls}" title="${h(worker)}">${h(initials(worker))}</span>`;
+  return `<span class="av" title="${h(worker)}">${h(initials(worker))}</span>`;
 }
 
-function card(c, m) {
-  const sel = m.ui.panel?.kind === 'task' && m.ui.panel.id === c.id ? ' sel' : '';
-  const pc = m.colour(c.pool);
-  let notes = '';
-  if (c.waits_on.length) {
-    notes += `<span class="note${c.stuck ? ' bad' : ''}">${line('dep', 11)}${c.stuck ? 'stuck on' : 'waits on'} ${h(c.waits_on.join(', '))}</span>`;
-  } else if (c.met.length) {
-    notes += `<span class="note">${line('dep', 11)}${h(c.met.join(', '))} done</span>`;
-  }
-  if (c.retry_of) notes += `<span class="note">retry of ${h(c.retry_of)}</span>`;
-  if (c.cost > 0) notes += `<span class="cost">${money(c.cost)}</span>`;
-  let ask = '';
-  if (c.state === 'blocked') {
-    ask = `<div class="ask">“${h(c.question)}”<div class="by">asked by ${h(c.asked_by || 'someone')} · ${ago(c.asked_at, m.now)}</div></div>
-      <div class="acts" aria-hidden="true"><span class="primary" title="Not in this version">Answer</span><span class="ghost" title="Not in this version">Reassign</span></div>`;
-  }
-  const lease = c.lease
-    ? `<div class="lease" data-start="${c.lease.start}" data-end="${c.lease.end}"><i></i></div>`
-    : '';
-  return `<button class="card ${h(c.state)}${sel}" data-id="${h(c.id)}" data-act="open" aria-label="${h(c.title)}, ${h(c.state)}">
-  <div class="card-top">${idChip(c.id, c.short, 'span')}${avatar(c.worker, pc)}</div>
-  <div class="card-title">${icon(c.state)}<span class="t">${h(c.title)}</span></div>
-  ${ask}<div class="meta"><span class="chan"><span class="pdot ${pc}"></span>${h(c.channel)}</span>${notes}</div>${lease}
-</button>`;
+// ---- A channel's views (27.6) ----
+
+// A card: the title, one hint line, and the worker. Everything else is on
+// the task's page.
+function card(c) {
+  const who = c.worker ? `<span class="wk">${avatar(c.worker)}${h(c.worker)}</span>` : '<span class="wk muted">No worker yet</span>';
+  return `<a class="card ${h(c.state)}" href="#/t/${encodeURIComponent(c.id)}" data-id="${h(c.id)}">
+  <span class="card-title">${icon(c.state)}<span class="t">${h(c.title)}</span></span>
+  <span class="hint${c.hint.hot ? ' hot' : ''}">${h(c.hint.text)}</span>
+  ${who}
+</a>`;
 }
 
 // The task id as a chip: shows the short id (or the full one in the panel)
-// and copies the full id, ready for `cork tasks cancel <id>`. Inside a card
-// it is a span, because a card is already a button.
-function idChip(id, label, tag = 'button') {
-  const role = tag === 'span' ? ' role="button" tabindex="-1"' : ' type="button"';
-  return `<${tag} class="id-chip mono" data-act="copy" data-id="${h(id)}"${role} title="Copy ${h(id)}" aria-label="Copy task id ${h(id)}"><span class="id-text">${h(label)}</span><span class="id-ic id-copy">${line('copy', 11)}</span><span class="id-ic id-done">${line('check', 11)}</span></${tag}>`;
+// and copies the full id, ready for `cork task cancel <id>`.
+function idChip(id, label) {
+  return `<button class="id-chip mono" data-act="copy" data-id="${h(id)}" type="button" title="Copy ${h(id)}" aria-label="Copy task id ${h(id)}"><span class="id-text">${h(label)}</span><span class="id-ic id-copy">${line('copy', 11)}</span><span class="id-ic id-done">${line('check', 11)}</span></button>`;
 }
 
-function column(c, m) {
-  const cards = c.cards.map((x) => card(x, m)).join('');
+function column(c) {
+  const cards = c.cards.map(card).join('');
   const more = c.more ? `<div class="more">+ ${c.more} more</div>` : '';
   const empty = c.count ? '' : `<div class="empty">Nothing ${c.key === 'completed' ? 'done today' : 'here'}</div>`;
   return `<div class="col" data-col="${c.key}">
@@ -113,12 +97,46 @@ function column(c, m) {
   ${cards}${more}${empty}</div>`;
 }
 
-// The Board / List / Timeline switch. A view not built yet stays greyed out.
-const VIEWS = [['board', 'Board'], ['list', 'List'], ['timeline', 'Timeline']];
+// The channel header: name, what it holds, progress and cost, and the
+// quick pills that narrow every view.
+function channelHead(m) {
+  const c = m.channelHead;
+  const w = c.total ? Math.round((100 * c.done) / c.total) : 0;
+  const cost = c.cost == null ? '' : `<span class="sub">· ${money(c.cost)} today</span>`;
+  const pills = m.quick.map((q) => `<button class="pill${(m.ui.quick || null) === q.key ? ' on' : ''}" data-act="quick" data-page="${q.key ?? ''}">${h(q.label)}<span class="n">${q.count}</span></button>`).join('');
+  return `<header class="ch-head">
+  <div class="ch-title"><div><h1>${h(c.name)}</h1><p>${h(c.summary)}</p></div><span class="grow"></span>
+    <span class="sub num">${c.done} of ${c.total} done</span><span class="bar"><span data-w="${w}"></span></span>${cost}</div>
+  <div class="ch-pills">${pills}</div>
+</header>`;
+}
+
+// The Feed: a vertical trace, newest first, one group per task.
+const KIND_ICON = { done: 'completed', fail: 'failed', ask: 'blocked', claim: 'claimed', retry: 'ready', cancel: 'canceled' };
+function feedView(m) {
+  let lastDay = null;
+  const rows = m.feed.groups.map((g) => {
+    const head = g.day !== lastDay ? `<div class="fd-day">${h(g.day)}</div>` : '';
+    lastDay = g.day;
+    const items = g.items.map((x, i) => {
+      const mark = KIND_ICON[x.kind] ? icon(KIND_ICON[x.kind]) : `<span class="fd-dot${x.kind === 'note' ? ' note' : ''}"></span>`;
+      const target = i === 0 ? `<a class="fd-task" href="#/t/${encodeURIComponent(g.id)}">${h(g.title)}</a>` : '';
+      const said = x.text ? `<div class="fd-said${x.kind === 'ask' || x.kind === 'fail' ? ' hot' : ''}">${h(x.text)}${x.kind === 'ask' && g.state === 'blocked' ? `<a class="pill ink" href="#/t/${encodeURIComponent(g.id)}">Reply</a>` : ''}</div>` : '';
+      return `<div class="fd-item"><span class="fd-mark">${mark}</span><div class="fd-body">
+  <div class="fd-line">${avatar(x.who)}<b>${h(x.who)}</b><span class="muted">${h(x.verb)}</span>${target}<span class="grow"></span><span class="fd-time">${clock(x.at)}</span></div>${said}</div></div>`;
+    }).join('');
+    return `${head}<div class="fd-group">${items}</div>`;
+  }).join('');
+  const more = m.feed.more ? `<p class="fd-more">and ${m.feed.more} earlier events</p>` : '';
+  return `<div class="feed">${rows || '<div class="empty">Nothing has happened here yet</div>'}${more}</div>`;
+}
+
+// The view switch: Feed first (27.6). Overview pages have Overview | Feed.
+const VIEWS = [['feed', 'Feed'], ['board', 'Board'], ['list', 'List'], ['timeline', 'Timeline']];
+const OVIEWS = [['overview', 'Overview'], ['feed', 'Feed']];
 function views(m) {
-  return VIEWS.map(([k, label, off]) => off
-    ? `<button disabled role="tab" title="Not in this version">${label}</button>`
-    : `<button class="${m.ui.view === k ? 'on' : ''}" role="tab" aria-selected="${m.ui.view === k}" data-act="view" data-page="${k}">${label}</button>`).join('');
+  const set = m.overviewPlace ? OVIEWS : VIEWS;
+  return set.map(([k, label]) => `<button class="${m.view === k ? 'on' : ''}" role="tab" aria-selected="${m.view === k}" data-act="view" data-page="${k}">${label}</button>`).join('');
 }
 
 // ---- The overview (27.5): All projects and a project ----
@@ -210,8 +228,7 @@ function workersCard(m) {
 
 function overviewView(m) {
   const o = m.overview;
-  const t = m.stats?.total;
-  const cost = t ? `<span class="sub">· ${money(t.usage.cost_usd)} today</span>` : '';
+  const cost = m.cost == null ? '' : `<span class="sub">· ${money(m.cost)} today</span>`;
   const w = o.progress.total ? Math.round((100 * o.progress.done) / o.progress.total) : 0;
   return `<div class="ov">
   <header class="ov-title"><div><h1>${h(o.project || 'All projects')}</h1><p>${h(o.summary)}</p></div><span class="grow"></span>
@@ -222,7 +239,7 @@ function overviewView(m) {
 </div>`;
 }
 
-// The List view: one row per task, grouped by state (columns.js list()).
+// The List: one row per task, grouped in the order a person acts.
 function listView(m) {
   const cur = m.fields.find((f) => f.key === m.ui.sort && f.sort) || m.fields.find((f) => f.default);
   const head = m.fields.map((f) => {
@@ -233,43 +250,39 @@ function listView(m) {
   }).join('');
   if (!m.list.length) return `<div class="list-view"><div class="lrow lhead">${head}</div><div class="empty">No tasks match</div></div>`;
   const groups = m.list.map((g) => {
-    const rows = g.rows.map((r) => {
-      const sel = m.ui.panel?.kind === 'task' && m.ui.panel.id === r.id ? ' sel' : '';
-      return `<div class="lrow ${h(r.state)}${sel}" data-act="open" data-id="${h(r.id)}" tabindex="0" role="button" aria-label="${h(r.title)}, ${h(r.state)}">
-  <span class="lc-id">${idChip(r.id, r.short)}</span>
-  <span class="lc-title">${icon(r.state)}<span class="t">${h(r.title)}</span>${r.waits_on.length ? `<span class="note${r.stuck ? ' bad' : ''}">${line('dep', 11)}${h(r.waits_on.join(', '))}</span>` : ''}</span>
-  <span class="lc-channel"><span class="chan"><span class="pdot ${m.colour(r.pool)}"></span>${h(r.channel)}</span></span>
-  <span class="lc-worker">${r.worker ? `${avatar(r.worker, m.colour(r.pool))}<span>${h(r.worker)}</span>` : '<span class="muted">–</span>'}</span>
+    const rows = g.rows.map((r) => `<a class="lrow ${h(r.state)}" href="#/t/${encodeURIComponent(r.id)}">
+  <span class="lc-id mono">${h(r.short)}</span>
+  <span class="lc-title">${icon(r.state)}<span class="t">${h(r.title)}</span><span class="hint${r.hint.hot ? ' hot' : ''}">${h(r.hint.text)}</span></span>
+  <span class="lc-feature">${r.feature ? `<span class="chip">${h(r.feature)}</span>` : '<span class="muted">–</span>'}</span>
+  <span class="lc-worker">${r.worker ? `${avatar(r.worker)}<span>${h(r.worker)}</span>` : '<span class="muted">–</span>'}</span>
   <span class="lc-updated">${ago(r.updated_at, m.now)}</span>
-  <span class="lc-cost num">${r.cost > 0 ? money(r.cost) : '<span class="muted">–</span>'}</span>
-</div>`;
-    }).join('');
+</a>`).join('');
     return `<div class="lgroup"><div class="lgroup-head">${icon(g.state)}${h(g.title)}<span class="n">${g.count}</span></div>${rows}</div>`;
   }).join('');
   return `<div class="list-view"><div class="lrow lhead">${head}</div>${groups}</div>`;
 }
 
-// The Timeline view (columns.js timeline()). Positions are percentages in
-// data attributes; place() sets them through CSSOM, as the CSP wants.
+// The Timeline: a row per task, grouped by feature. Positions are
+// percentages in data attributes; place() sets them through CSSOM, as the
+// CSP wants.
 const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 const dur = (ms) => (ms < 3_600_000 ? `${Math.max(1, Math.round(ms / 60_000))}m` : `${(ms / 3_600_000).toFixed(1)}h`);
 const LEGEND = [['o-run', 'Working'], ['o-done', 'Done'], ['o-failed', 'Failed'], ['o-asked', 'Waiting on you'], ['o-letgo', 'Let go']];
 
-function bar(b, m) {
-  const sel = m.ui.panel?.kind === 'task' && m.ui.panel.id === b.id ? ' sel' : '';
+function bar(b, row, m) {
   const ran = (b.end ?? m.now) - b.start;
   const rows = [
+    ['Worker', h(b.profile || 'someone')],
     ['Started', clock(b.start)],
     [b.end ? 'Ran for' : 'Running', `${dur(ran)}${b.end ? ` · ${b.words}` : ''}`],
     b.outcome === 'blocked' && [b.wait_end ? 'Waited on you' : 'Waiting on you', dur((b.wait_end ?? m.now) - b.end)],
-    b.retry_of && ['Retry of', `<span class="mono">${h(b.retry_of)}</span>`],
-    b.cost > 0 && ['Cost', money(b.cost)],
+    row.cost > 0 && ['Cost', money(row.cost)],
   ].filter(Boolean).map(([k, v]) => `<div class="r"><span>${k}</span><b>${v}</b></div>`).join('');
   const work = b.outcome === 'blocked' ? `<i class="work" data-w="${(b.work * 100).toFixed(2)}"></i>` : '';
   const flip = b.left > 62 ? ' flip' : '';
   return `<div class="bw${flip}" data-x="${b.left.toFixed(3)}" data-w="${b.width.toFixed(3)}">
-  <div class="bar ${b.cls}${sel}" data-act="open" data-id="${h(b.id)}" role="button" tabindex="0" aria-label="${h(b.title)}, ${h(b.words)}">${work}<span class="bl"><span class="mono">${h(b.short)}</span> ${h(b.title)}</span></div>
-  <div class="tip" role="tooltip"><div class="mono muted">${h(b.short)}</div><div class="tt">${h(b.title)}</div>${rows}</div>
+  <a class="bar ${b.cls}" href="#/t/${encodeURIComponent(row.id)}" aria-label="${h(row.title)}, ${h(b.words)}">${work}<span class="bl">${h(b.profile || '')}</span></a>
+  <div class="tip" role="tooltip"><div class="tt">${h(row.title)}</div>${rows}</div>
 </div>`;
 }
 
@@ -280,14 +293,15 @@ function timelineView(m) {
   // A time mark right next to "now" would sit under its badge: drop its label.
   const marks = tl.marks.map((k) => `<div class="tk" data-x="${k.left.toFixed(3)}">${Math.abs(k.left - tl.now) < 5 ? '' : `<span>${clock(k.at)}</span>`}</div>`).join('');
   const grid = tl.marks.map((k) => `<div class="g" data-x="${k.left.toFixed(3)}"></div>`).join('');
-  const lanes = tl.lanes.map((l) => `<div class="lane"><div class="who">${avatar(l.profile, m.colour(l.pool))}<span class="nm">${h(l.profile)}</span><span class="pl">${h(l.pool || 'pool unknown')}</span></div><div class="track">${l.bars.map((b) => bar(b, m)).join('')}</div></div>`).join('');
-  const none = tl.lanes.length ? '' : '<div class="empty tl-empty">No worker held a task in this window</div>';
-  const pills = [tl.ready && `<span class="pill">${icon('ready')}${tl.ready} ready</span>`, tl.waiting && `<span class="pill">${icon('waiting')}${tl.waiting} waiting on tasks</span>`].filter(Boolean).join('');
+  const groups = tl.groups.map((g) => `<div class="tl-group"><div class="who"><b>${h(g.name)}</b><span class="muted">${g.done}/${g.total}</span></div><div class="track"></div></div>
+${g.rows.map((r) => `<div class="lane"><a class="who" href="#/t/${encodeURIComponent(r.id)}">${icon(r.state)}<span class="nm">${h(r.title)}</span></a><div class="track">${r.bars.map((b) => bar(b, r, m)).join('')}</div></div>`).join('')}`).join('');
+  const none = tl.groups.length ? '' : '<div class="empty tl-empty">No task ran in this window</div>';
+  const later = tl.later ? `<div class="unsched">${tl.later} not started yet</div>` : '';
   return `<div class="tl">
 <div class="tl-bar"><span class="seg">${spans}</span><span class="range">${clock(tl.start)} to ${clock(tl.end)}</span><span class="legend">${legend}</span></div>
 <div class="axis"><div class="ticks">${marks}</div></div>
-<div class="lanes"><div class="grid">${grid}<div class="now" data-x="${tl.now.toFixed(3)}"><span>now</span></div></div>${lanes}${none}</div>
-${pills ? `<div class="unsched">Not started yet: ${pills}</div>` : ''}
+<div class="lanes"><div class="grid">${grid}<div class="now" data-x="${tl.now.toFixed(3)}"><span>now</span></div></div>${groups}${none}</div>
+${later}
 </div>`;
 }
 
@@ -333,20 +347,6 @@ function crumbs(m) {
   }).join('');
 }
 
-// "· $5.40 today", from /v1/stats as in 20.7.
-function sum(m) {
-  const t = m.stats?.total;
-  return t ? `${money(t.usage.cost_usd)} today` : '';
-}
-
-function strip(m) {
-  const last = m.recent.slice(-2).reverse();
-  const items = last
-    .map((e) => `<span class="pos">#${e.position}</span><span><b>${h(e.words.who)}</b> ${h(e.words.text)}</span>`)
-    .join('');
-  return `${items}<span class="where">${h(location.host)} · head #${m.head.toLocaleString()}</span>`;
-}
-
 function kv(rows) {
   return `<dl class="kv">${rows.filter(Boolean).map(([k, v]) => `<dt>${h(k)}</dt><dd>${v}</dd>`).join('')}</dl>`;
 }
@@ -354,7 +354,7 @@ function kv(rows) {
 function taskLink(m, id) {
   const t = m.task(id);
   if (!t) return `<span class="mono">${h(m.short(id))}</span>`;
-  return `<button class="row" data-act="open" data-id="${h(id)}">${icon(t.state)}<span class="mono muted">${h(m.short(id))}</span>${h(t.title)}</button>`;
+  return `<a class="row" href="#/t/${encodeURIComponent(id)}">${icon(t.state)}<span class="mono muted">${h(m.short(id))}</span>${h(t.title)}</a>`;
 }
 
 function panel(m) {
@@ -365,6 +365,8 @@ function panel(m) {
     if (!t) return head('Task') + '<p class="muted">Not on this board.</p>';
     const c = m.card(t);
     const w = c.worker ? m.workers.get(c.worker) : null;
+    const waitsFor = t.depends_on.map((d) => m.head(d)?.id).filter(Boolean);
+    const waitedBy = m.dependents(t.id);
     const hist = [...t.history].reverse().slice(0, 50)
       .map((e) => `<div><span class="pos">#${e.position}</span><span>${h(e.type)}</span><span class="when">${h((e.actor || '').split(' via ')[0])} · ${ago(e.at, m.now)}</span></div>`)
       .join('');
@@ -374,7 +376,6 @@ ${kv([
       ['State', `${icon(t.state)} ${h(t.state)}`],
       ['Channel', h(t.channel)],
       ['Worker', c.worker ? `${h(c.worker)}${w?.pool ? ` · ${h(w.pool)}` : ' · pool unknown'}${w?.model ? ` · ${h(w.model)}` : ''}` : '<span class="muted">nobody</span>'],
-      c.lease && ['Lease', `${left(c.lease.left_ms)} left`],
       ['Attempts', String(t.attempts)],
       ['Cost', money(t.cost)],
       ['Created', `${h(t.owner)} · ${ago(t.created_at, m.now)}`],
@@ -383,14 +384,15 @@ ${kv([
     ])}
 ${t.question && t.state === 'blocked' ? `<h3>Question</h3><div class="reason">${h(t.question)}</div>` : ''}
 ${t.reason ? `<h3>Reason</h3><div class="reason">${h(t.reason)}</div>` : ''}
-${c.waits_for.length ? `<h3>Waits for</h3><div class="list">${c.waits_for.map((id) => taskLink(m, id)).join('')}</div>` : ''}
-${c.waited_by.length ? `<h3>Waited on by</h3><div class="list">${c.waited_by.map((id) => taskLink(m, id)).join('')}</div>` : ''}
+${waitsFor.length ? `<h3>Waits for</h3><div class="list">${waitsFor.map((id) => taskLink(m, id)).join('')}</div>` : ''}
+${waitedBy.length ? `<h3>Waited on by</h3><div class="list">${waitedBy.map((id) => taskLink(m, id)).join('')}</div>` : ''}
+${t.notes.length ? `<h3>Notes</h3><div class="hist">${t.notes.map((n) => `<div><b>${h(n.by)}</b><span>${h(n.text)}</span></div>`).join('')}</div>` : ''}
 <h3>History</h3><div class="hist">${hist}</div>`;
   }
   if (p.kind === 'workers') {
     const busy = m.busy;
     const rows = [...m.workers.values()].sort((a, b) => a.profile.localeCompare(b.profile))
-      .map((w) => `<div class="row"><span class="av ${m.colour(w.pool)}">${h(initials(w.profile))}</span>${h(w.profile)}<span class="end">${h(w.pool || 'pool unknown')}${w.model ? ' · ' + h(w.model) : ''}${busy.has(w.profile) ? ' · busy' : ''}</span></div>`)
+      .map((w) => `<div class="row">${avatar(w.profile)}${h(w.profile)}<span class="end">${h(w.pool || 'pool unknown')}${w.model ? ' · ' + h(w.model) : ''}${busy.has(w.profile) ? ' · busy' : ''}</span></div>`)
       .join('');
     return `${head('Workers')}<h2>Workers seen</h2><div class="list">${rows || '<p class="muted">None yet.</p>'}</div>`;
   }
@@ -419,24 +421,20 @@ export function render(m) {
   set('menu', menu(m));
   set('tree', tree(m));
   set('crumbs', crumbs(m));
-  set('sum', m.overview ? '' : sum(m));
-  set('views', m.overview ? '' : views(m));
-  $('views').hidden = !!m.overview;
+  set('views', m.view ? views(m) : '');
+  $('views').hidden = !m.view;
 
   const board = $('board');
-  const focused = document.activeElement?.closest?.('.card')?.dataset.id;
-  const before = still() ? null : rects(board);
-  const over = !!m.overview;
-  board.classList.toggle('as-overview', over);
-  board.classList.toggle('as-list', !over && m.ui.view === 'list');
-  board.classList.toggle('as-timeline', !over && m.ui.view === 'timeline');
-  const html = over ? overviewView(m)
-    : m.ui.view === 'list' ? listView(m)
-    : m.ui.view === 'timeline' ? timelineView(m)
-    : m.columns.map((c) => column(c, m)).join('');
+  const before = still() || m.view !== 'board' ? null : rects(board);
+  const v = m.view || 'board';
+  for (const k of ['overview', 'feed', 'list', 'timeline']) board.classList.toggle(`as-${k}`, v === k);
+  const html = v === 'overview' ? overviewView(m)
+    : channelHead(m) + `<div class="ch-body">${v === 'feed' ? feedView(m)
+      : v === 'list' ? listView(m)
+      : v === 'timeline' ? timelineView(m)
+      : `<div class="cols">${m.columns.map(column).join('')}</div>`}</div>`;
   const changed = set('board', html);
-  if (changed && (over || m.ui.view === 'timeline')) place(board);
-  tick(m.now);
+  if (changed) place(board);
   if (changed && before) {
     for (const el of board.querySelectorAll('.card[data-id]')) {
       const a = before.get(el.dataset.id);
@@ -451,26 +449,9 @@ export function render(m) {
       }
     }
   }
-  if (changed && focused) board.querySelector(`.card[data-id="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
-  if (m.hover) highlight(m.hover.self, m.hover.links);
-
-  set('strip', strip(m));
   const pan = $('panel');
   pan.hidden = !m.ui.panel;
   if (m.ui.panel) set('panel', panel(m));
-}
-
-// Lease bars move once a second without a full render (20.5). They only
-// show time passing: a card leaves In progress only on a LeaseExpired event.
-export function tick(now) {
-  for (const el of document.querySelectorAll('.lease[data-end]')) {
-    const start = Number(el.dataset.start);
-    const end = Number(el.dataset.end);
-    const frac = Math.max(0, Math.min(1, (end - now) / Math.max(1, end - start)));
-    el.firstElementChild.style.setProperty('--p', frac.toFixed(4));
-    el.classList.toggle('low', frac < 0.2);
-    el.title = `lease: ${left(Math.max(0, end - now))} left`;
-  }
 }
 
 // Only touch a region when its HTML changed, so an open menu or a hover
@@ -481,15 +462,6 @@ function set(id, html) {
   last.set(id, html);
   $(id).innerHTML = html;
   return true;
-}
-
-export function highlight(self, links) {
-  const board = $('board');
-  board.classList.toggle('hovering', !!self);
-  for (const el of board.querySelectorAll('.card')) {
-    el.classList.toggle('hl', !!self && links.includes(el.dataset.id));
-    el.classList.toggle('hl-self', el.dataset.id === self);
-  }
 }
 
 // Copy a task id. The Clipboard API needs a secure page (localhost is one);
@@ -544,21 +516,5 @@ export function bind(dispatch) {
   $('theme').addEventListener('click', () => dispatch({ type: 'theme' }));
   document.addEventListener('keydown', (ev) => {
     if (ev.key === 'Escape') dispatch({ type: 'close' });
-    const row = ev.target.closest?.('.lrow[data-act], .bar[data-act]');
-    if (row && ev.target === row && (ev.key === 'Enter' || ev.key === ' ')) {
-      ev.preventDefault();
-      dispatch({ type: 'open', id: row.dataset.id });
-    }
-  });
-  const board = $('board');
-  board.addEventListener('mouseover', (ev) => {
-    const el = ev.target.closest('.card');
-    dispatch({ type: 'hover', id: el ? el.dataset.id : null });
-  });
-  board.addEventListener('mouseleave', () => dispatch({ type: 'hover', id: null }));
-  board.addEventListener('focusin', (ev) => {
-    const el = ev.target.closest('.card');
-    if (el) dispatch({ type: 'hover', id: el.dataset.id });
   });
 }
-
