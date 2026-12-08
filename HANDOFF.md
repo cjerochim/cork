@@ -22,6 +22,8 @@ Read this file first. Then start at "Milestone 1".
 
 **Added 2026-11-30, built:** teams: a team per folder, one board for everything. The board stays a plain noticeboard; you start a named team (a mix of models defined once in `~/.config/cork/teams.toml`, or in the project's own `cork.toml`) inside a folder, and it only works there. Replaces `cork projects add` and the global fleet of 23 (24).
 
+**Added 2026-12-08, planned, not built:** the board, redesigned: All projects › Project › Channel › Task, a calmer board with four columns, a full page per task with a reusable Discussion, a Workers page, ⌘K Find, and answering from the page (27). Design locked and the four decisions in 27.16 agreed with Chris on 2026-12-08.
+
 **Added 2026-11-27, planned, not built:** task dependencies and the `waiting` state, in the core (6.8). Signed off by Chris on 2026-11-27, including both decisions in 6.8.10.
 
 ---
@@ -2429,3 +2431,257 @@ Chris accepted each recommendation below.
 3. **Plain posts that are not tasks** (`cork post`). *Recommend removing them:* the board holds tasks, and a task's thread is where talk goes. A note for the lead is a reply on the task it is about.
 4. **How long a lead's claim lasts when it goes quiet.** *Recommend 15 minutes,* the same default as a task's claim.
 5. **Starting a team when work is posted.** *Recommend not now:* the team is started in the project's folder by a person (25). A lead can resize a running team, not start one.
+
+## 27. The board, redesigned (a calmer web board)
+
+**Status:** design locked with Chris on 2026-12-08, in light and dark. Not built. Built in small PRs (27.13) after Chris reviews this section. It replaces the page of 20; how the page is served, signed in and fed (20.2, 20.5–20.7) stays.
+
+**Design canvas:** https://claude.ai/artifact/SWsaUsVrHA4pPwhWB7SeKE, page "Round 2". The locked boards are `R3DashB4` (All projects), `R5Project`, `R4Board`, `R5TaskPage`, `R5Workers`, `R5Find`, and the same names ending `Dark` on the row below. Stills are in `docs/images/board-v2/`.
+
+| All projects | Channel board | Task |
+| --- | --- | --- |
+| ![](docs/images/board-v2/overview.webp) | ![](docs/images/board-v2/channel-board.webp) | ![](docs/images/board-v2/task.webp) |
+
+### 27.1 Why
+
+The board of 20 shows everything at once: pools, cost, events, every card detail. After the first real runs Chris could not answer the two questions that matter most at a glance:
+
+1. **Is everything OK?**
+2. **Is there anything for me to do?**
+
+The new board answers those two in five seconds, then lets you drill down. The rule is **summary first, detail on click**: a card is three lines, and everything else is one click away on the task's own page.
+
+### 27.2 What stays from 20, and what changes
+
+**Stays:** the declarative fold → declared views → render (20.2); `cork inspect` and its one-time code and cookie (20.6); the routes the page reads (20.7); no build step, no npm, no web fonts, no third-party scripts (20.5); light and dark following the system, with a toggle.
+
+**Changes:**
+
+- One place for each thing, in a tree: **All projects › Project › Channel › Task**. The sidebar mirrors it.
+- Board columns go from five to four. Failed joins Blocked in **Needs attention**.
+- Cards drop to title, one hint line, and the worker.
+- A task opens as a **full page**, not a side panel.
+- Workers get their own page, built around one question: are the right workers busy?
+- Find becomes a ⌘K modal over any page.
+- **Writing from the page:** answer a question, send a note to a running task, retry, cancel (27.10). In 20 these were drawn but disabled.
+- **Removed:** the pools roster in the sidebar, the Events and Cost pages, the event strip along the bottom, and "Hide done" (Done shows today only, as now).
+
+### 27.3 Places and addresses
+
+Every place has its own address in the URL fragment, so the back button, reload and links all work:
+
+| Place | Address | Views |
+| --- | --- | --- |
+| All projects | `#/` | Overview, Feed |
+| Project | `#/p/<project>` | Overview, Feed |
+| Channel | `#/c/<project>/<rest>` | Feed, Board, List, Timeline (Feed first) |
+| Task | `#/t/<task id>` | one page |
+| Workers | `#/workers` (optionally `?project=`) | one page |
+
+The chosen view per place is remembered (local storage), as in 20.
+
+**Sidebar**, top to bottom:
+
+- the board name
+- **Find a task ⌘K**
+- **All projects**, with a red count of things that need you
+- **Workers**, with "3 of 8" busy
+- each project as a heading, its channels nested under it, each with an open-task count and a red dot when one needs you
+- a "Live" dot at the bottom, which turns grey and says "Reconnecting" when the stream drops
+
+A project is the first segment of a channel (23, 26.3). The list comes from the fold, so a project appears as soon as one of its channels has a task.
+
+### 27.4 Visual system
+
+One small system, used everywhere:
+
+- **Frame:** a grey frame holding the sidebar, with one white panel (radius 20) for the page. Cards and inputs use radius 14. Buttons, chips and pills are full pills.
+- **Lines:** 1px hairlines. The only shadow is on the Find modal.
+- **Spacing:** a 4px grid, using 8, 12, 16, 24 and 32.
+- **Type:** the system font stack. Sizes 12, 13, 14, 20 and 28, in three weights. Numbers are plain large figures, never boxed in stat cards.
+- **Colour:** greys plus a black primary. **Red is the only signal colour**, used only for "needs you" and "failed". State otherwise shows as a shade of grey.
+- **Squares:** the one chart language. A square is a task, a day or a 2-hour slot. Its shade says how far along or how busy. Every square has a tooltip.
+- **Icons:** 16px outline.
+
+**Dark tokens:**
+
+| Token | Value |
+| --- | --- |
+| frame | `#0b0b0d` |
+| panel | `#161619` |
+| sidebar | `#121214` |
+| line | `#2a2a2f` |
+| text | `#ececf0` |
+| muted | `#8b8b94` |
+| soft fill | `#1d1d21` |
+| chip | `#232328` |
+
+The square ramp inverts in dark, so "done" is near-white. Red stays `#e5484d`, and red text becomes `#ff7a7d`. Black buttons become light with dark text.
+
+The light and dark values are CSS custom properties on `:root` and `[data-theme=dark]`. No colour is written anywhere else.
+
+### 27.5 The overview (All projects and Project)
+
+All projects and a project use **one pattern**, at different scopes.
+
+- **Header:** a title, and a one-line summary such as "2 projects · 4 channels · 14 features in flight". On the right: "12 of 28 done", a thin progress bar, and "· $5.40 today".
+- **Activity**, the full-width primary row: a heatmap of tasks finished per day over the last 52 weeks (18 weeks on a project page), with Today, This week and This year as plain numbers on the right of the title.
+- **Channels** (project page only): one slim card per channel, showing its open-task squares and its latest event.
+- **Features in flight**, in the left column:
+  - one row per feature: a square per task shaded by state, "2/5" done, and one status line ("Waiting on your answer", "1 failed", "2 running", "Queued, starts next")
+  - sorted needs-you first, then running, then queued
+  - shows 6, with "Show all N" expanding in place
+  - a project or channel filter
+  - a finished feature drops off a day after its last task finished
+  - tasks without a `feature=` label are grouped as "Other tasks" in their channel
+- **For you**, pinned in the right column: one line per thing that needs a person, oldest first, with one small action each:
+  - a question → **Answer** (opens the task page at the composer)
+  - a failed task → **Retry**
+  - a task no running worker can take (27.11) → **Add**, which shows the `cork team scale` line to run
+  - an empty list says "Nothing needs you" in grey
+- **Workers**, under For you: one strip per model across today (27.8, same component), "62% busy today", and one suggestion with a **Rebalance** button that shows the command to run (27.12).
+
+The **Feed** view at these scopes is the channel Feed (27.6) across every channel in scope.
+
+### 27.6 Channel views
+
+The channel header shows the channel name, the same "done · progress · cost" line, and the view switch: **Feed | Board | List | Timeline**.
+
+- **Feed** (the default view): recent events in plain words, newest first, grouped when one task has several in a row. Only events a person cares about: posted, picked up, asked, answered, note, finished (with its result), failed (with its reason), retried, canceled. Lease renewals and releases are left out. An "asks you" row carries the question and a Reply link.
+- **Board:**
+  - four columns: **Waiting** (waiting + ready, ready first), **In progress**, **Needs attention** (blocked + failed, red icon), **Done** (today only)
+  - each column head shows an icon, the name and a count
+  - a card shows the title, **one hint line**, and the worker's avatar and name (or a dashed circle when nobody holds it)
+  - the hint line, by state:
+    - waiting: "after T-3B"
+    - in progress: the latest note or "picked up 12m ago"
+    - needs you: the question
+    - failed: the reason
+    - done: the result's first line
+  - clicking a card opens the task page
+- **List:** one row per task, grouped by state in the order a person acts (needs attention, in progress, waiting, done). Columns: id, title, feature, worker, updated. A header click sorts inside a group.
+- **Timeline:** one row per task, grouped by feature, with a bar from claim to end, shaded by how it ended, and a hatched part for time spent waiting on a person. It has a "now" line and zooms of 2h, 6h and 24h. This replaces 20's lane per worker; the Workers page (27.8) covers that view.
+
+### 27.7 The task page
+
+Main column:
+
+- the task id › its feature
+- the title
+- **a red banner, only when the task needs you:** "opus-1 is waiting on your answer · 1h 10m", with a Reply link that jumps to the composer
+- **Brief:** the task's prompt, collapsed to three lines with "Show full brief"
+- **Discussion** (27.9)
+
+Right column, **Details**:
+
+- state, worker, model and tier, channel, feature
+- depends on and needed by, as links
+- posted, started and finished times
+- cost
+- labels, as chips
+- **Retry** (failed, or canceled) and **Cancel** (any open task)
+
+### 27.8 Workers
+
+One page for the whole machine, filtered by project with `?project=`.
+
+- **Header:** "3 of 8 working" (the machine cap from 24.6) and "62% busy today".
+- **By model:** one strip per model across the last 24 hours, one square per 2 hours, shaded by how much of that slot its workers were busy. The tooltip shows the model, tier, slot, busy share, the tasks it ran and their cost.
+- **One suggestion**, when there is one (such as "opus maxed out, haiku idle"), with the command that fixes it (27.12).
+- **Workers table:** worker, model, status (**Working**, **On hold** for waiting on a person, **Idle**), what it is on now (a link), its 24h strip, done today, cost today.
+
+### 27.9 Discussion: one component for talking to agents
+
+One reusable piece. The task page uses it now, and lead chat can use it later.
+
+- **One vertical trace**, a line with dots, oldest at the top:
+  - events (posted, picked up, finished) as quiet one-line rows with a small filled dot
+  - messages (a note from you, the worker's reply, the question) as bubbles with an author and a time
+  - the open question has a red dot and a red outline, labelled "asks you"
+- **A composer at the end of the trace:**
+  - "Reply to opus-1…"
+  - suggested replies as pills, when the question offers them (27.10)
+  - **Send**, enabled only with a write session
+- What Send does depends on the task's state:
+  - it **answers** a question
+  - it sends a **note** to a running task
+  - it **comments** on a finished or failed one
+
+### 27.10 Writing from the page
+
+The page gains a **write session**: the same one-time code and cookie as 20.6, with `{"scope": "operate"}`. An operate session may make only these calls. Every other `POST`, and anything a read session sends, still gets `forbidden`.
+
+| Action | Calls | Allowed when |
+| --- | --- | --- |
+| Answer | `POST /v1/threads/{id}/replies`, then `POST /v1/tasks/{id}/unblock` with the answer as its note | blocked |
+| Note | `POST /v1/threads/{id}/replies` | open |
+| Retry | `POST /v1/tasks/{id}/reopen` | failed or canceled |
+| Cancel | `POST /v1/tasks/{id}/cancel` | open |
+
+- **The author** of anything written from the page is the identity `cork whoami` gives on this machine, the same as the CLI. The page shows it as "You".
+- **Each write** also needs the `X-Cork-UI: 1` header, and the request's `Origin` must equal the page's own. A cross-site form can't send either one.
+- **Each write** carries an idempotency key, so a double click is one action.
+- **Suggested replies:** `cork task block` gains an optional, repeatable `--option "Use Resend"`. The options are kept on `TaskBlocked` as `options: [..]` (an additive field, 7.6) and shown as pills. A question without options shows no pills.
+
+### 27.11 Data
+
+Everything still comes from the one fold of the event log (20.7). There are two small additions:
+
+1. **The roster names each pool's tier** (`tier` from the model catalog, 16.7). The board can then show "needs a tier 3 worker" when a waiting task's `needs.tier-N` label is above every running pool's tier.
+2. **`TaskBlocked.options`** (27.10).
+
+Derived in the fold, with no new routes:
+
+- **Features:** the `feature=<name>` label, set by the lead when it posts.
+- **Busy strips:** claim intervals, from `TaskClaimed` to the event that ended the claim, cut into 2h slots per model.
+- **The activity heatmap:** `TaskCompleted` per local day. A board too old to fold whole may later want a per-day count from `/v1/stats?by=day`; the page would not change.
+- **Cost:** `/v1/stats`, as in 20.
+
+### 27.12 Not in this version
+
+- **Buttons that change a team.** Rebalance and Add show the exact `cork team scale ...` line, with a copy button, instead of running it. A page that scales teams needs its own design for safety.
+- **Priority.** It was left out on purpose (2026-12-08).
+- **Dragging cards, phones, server mode,** as in 20.8.
+
+### 27.13 Build plan
+
+Each step is one small PR that leaves a working page.
+
+1. **Shell:** the frame, sidebar, routing (27.3), the tokens for light and dark (27.4), and a toggle. The old pages are reachable until their replacement lands.
+2. **Overviews:** All projects and Project (27.5), from the fold, plus the Activity heatmap and Features in flight.
+3. **Channel views:** Feed, Board v2, List, Timeline (27.6). Remove the old board, the event strip and the pools roster.
+4. **Task page and Discussion,** read-only (27.7, 27.9).
+5. **Find modal** (27.14).
+6. **Workers page and the roster tier** (27.8, 27.11).
+7. **Write session:** answer, note, retry and cancel, and `--option` on block (27.10).
+
+Fold tests extend `ui/test/` with recorded dummy-worker logs. No test runs a paid agent.
+
+### 27.14 Find
+
+- **⌘K (or Ctrl+K) anywhere** opens a modal over the page, with a dark tint behind it and no blur (light `rgba(16,16,20,.55)`, dark `rgba(0,0,0,.8)`).
+- **One search box.** Plain words match the title, id and brief; matches are highlighted on whole words.
+- **Filters** can be typed or picked: `worker:`, `feature:`, `state:`, `channel:`, `tier:`, `label:k=v`.
+- **Quick pills:** Needs you, Failed, Running, Mine today.
+- **Results:** id, title, channel › feature, state icon and worker, with the arrow keys to move between them.
+- **Enter** opens the task page. **Esc** closes.
+
+### 27.15 Done when
+
+1. Every place in 27.3 has an address that survives a reload, and the back button walks the tree.
+2. Light and dark match the locked canvas boards closely enough that Chris signs them off.
+3. **The five-second test:** with a demo board where one task is blocked and one has failed, the All projects page shows both under For you, and red appears nowhere else.
+4. Fold tests cover features, busy strips, the heatmap and the four board columns, against recorded dummy-worker logs.
+5. **A read session** still gets `forbidden` on every `POST`.
+6. **An operate session** can answer, note, retry and cancel, and nothing else. A write without `X-Cork-UI` or with another `Origin` is refused.
+7. **An answer from the page** unblocks the task, and the worker sees it as a reply. Tested with a dummy worker.
+8. The page stays under 90 KB compressed (27.16) and `cargo build` still needs nothing beyond Rust.
+
+### 27.16 Decided with Chris
+
+Chris agreed to all four on 2026-12-08.
+
+1. **Write by default.** `cork inspect` signs in with `operate`. `cork inspect --read-only` keeps a read session.
+2. **Suggested replies:** `cork task block` gains `--option` in build step 7.
+3. **Size budget:** 90 KB compressed for everything (was 60 KB in 20.5).
+4. **Old pages go:** 20's Events and Cost pages, the event strip and the pools roster are removed once their replacements land (step 3).
