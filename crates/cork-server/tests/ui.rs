@@ -127,14 +127,14 @@ async fn the_page_is_served_with_its_headers() {
 
 #[tokio::test]
 async fn the_files_stay_under_the_size_budget() {
-    // 20.5: under 60 KB compressed for everything; the raw size bounds it.
+    // 27.16: under 90 KB compressed for everything; the raw size bounds it.
     let total: usize = cork_server::ui::file_names()
         .map(|n| {
             let p = format!("{}/ui/{n}", env!("CARGO_MANIFEST_DIR"));
             std::fs::metadata(p).unwrap().len() as usize
         })
         .sum();
-    assert!(total < 120_000, "{total} bytes before compression");
+    assert!(total < 180_000, "{total} bytes before compression");
 }
 
 #[tokio::test]

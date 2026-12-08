@@ -55,6 +55,11 @@ const FILES: &[(&str, &str, &[u8])] = &[
         include_bytes!("../ui/render.js"),
     ),
     (
+        "places.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../ui/places.js"),
+    ),
+    (
         "icon.svg",
         "image/svg+xml",
         include_bytes!("../ui/icon.svg"),
