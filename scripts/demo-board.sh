@@ -21,21 +21,21 @@ work() { # <profile> <exit> <pool> <model> <cost> <task>
     >/dev/null 2>&1) || true
 }
 
-a=$(id shop/work "Trim export memory")
-b=$(id shop/work "Stream export in pages")
-c=$(id shop/docs "Document the stats route")
-d=$(id shop/work "Fix lease renew race")
+a=$(id shop/work "Trim export memory" --label feature=export)
+b=$(id shop/work "Stream export in pages" --label feature=export)
+c=$(id shop/docs "Document the stats route" --label feature=guides)
+d=$(id shop/work "Fix lease renew race" --label feature=leases)
 e=$(id shop/work "Add channel wildcards to tail")
-f=$(id shop/docs "Write the board view guide" --after "$c")
-g=$(id shop/work "Release 0.3.0 notes" --after "$a,$b")
-h=$(id shop/work "Check export on 1,000 tasks" --after "$b")
-i=$(id shop/work "Pick the default lease")
+f=$(id shop/docs "Write the board view guide" --after "$c" --label feature=guides)
+g=$(id shop/work "Release 0.3.0 notes" --after "$a,$b" --label feature=export)
+h=$(id shop/work "Check export on 1,000 tasks" --after "$b" --label feature=export)
+i=$(id shop/work "Pick the default lease" --label feature=leases)
 j=$(id shop/docs "Tidy the README badges")
 k=$(id shop/work "Benchmark the fold")
 id shop/work "Try a SQLite page cache" >/dev/null
 id shop/docs "Spell-check HANDOFF" >/dev/null
-l=$(id blog/work "Draft the launch post")
-id blog/work "Pick a header image" --after "$l" >/dev/null
+l=$(id blog/work "Draft the launch post" --label feature=launch)
+id blog/work "Pick a header image" --after "$l" --label feature=launch >/dev/null
 
 work rust-1 0 rust sonnet 0.42 "$a"
 work docs-1 0 docs haiku 0.08 "$c"

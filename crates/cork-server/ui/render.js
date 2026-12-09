@@ -121,6 +121,107 @@ function views(m) {
     : `<button class="${m.ui.view === k ? 'on' : ''}" role="tab" aria-selected="${m.ui.view === k}" data-act="view" data-page="${k}">${label}</button>`).join('');
 }
 
+// ---- The overview (27.5): All projects and a project ----
+
+const pct = (x) => `${Math.round(x * 100)}%`;
+const clockH = (ms) => new Date(ms).toLocaleTimeString([], { hour: 'numeric' });
+const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
+const WORDS = { done: 'Done', run: 'Running', wait: 'Waiting', need: 'Needs you' };
+
+// A task as one square, with its title and state as the tooltip.
+// Inside a link (a channel card) it is a plain span: links don't nest.
+function square(q, link = true) {
+  const tip = `title="${h(q.title)} · ${WORDS[q.shade]}"`;
+  return link ? `<a class="sq s-${q.shade}" href="#/t/${encodeURIComponent(q.id)}" ${tip}></a>` : `<span class="sq s-${q.shade}" ${tip}></span>`;
+}
+
+function card5(title, side, body, cls = '') {
+  return `<section class="ov-card${cls}"><div class="ov-head"><h2>${title}</h2>${side}</div>${body}</section>`;
+}
+
+function heatmap(a, m) {
+  const cells = a.days.map((d) => d
+    ? `<span class="hm l${d.level}" title="${h(new Date(d.at).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' }))}: ${plural(d.n, 'task')} finished"></span>`
+    : '<span class="hm off"></span>').join('');
+  const months = a.months.map((x) => `<span data-col="${x.week + 1}">${h(x.label)}</span>`).join('');
+  const stat = (n, label) => `<div class="stat"><b class="num">${n.toLocaleString()}</b><span>${label}</span></div>`;
+  const scope = m.overview.project ? `in ${h(m.overview.project)}` : 'all projects';
+  return `<section class="ov-activity">
+  <div class="ov-head"><div><h2>Activity</h2><p>Tasks finished per day, ${scope}</p></div><span class="grow"></span>
+    ${stat(a.today, 'Today')}${stat(a.week, 'This week')}${stat(a.year, 'This year')}</div>
+  <div class="hm-grid" data-weeks="${a.weeks}">${cells}</div>
+  <div class="hm-foot"><div class="hm-months" data-weeks="${a.weeks}">${months}</div>
+    <span class="hm-key">Less<span class="hm l0"></span><span class="hm l1"></span><span class="hm l2"></span><span class="hm l3"></span><span class="hm l4"></span>More</span></div>
+</section>`;
+}
+
+function channelCards(m) {
+  if (!m.overview.channels.length) return '';
+  return `<div class="ov-chans">${m.overview.channels.map((c) => `<a class="ov-chan" href="${m.href({ place: 'channel', project: m.overview.project, channel: c.channel })}">
+  <span class="name">${out('hash', 15)}${h(c.name)}</span>
+  <span class="sqs">${c.squares.map((q) => square(q, false)).join('')}</span>
+  <span class="frac num"><b>${c.done}</b>/${c.total}</span><span class="grow"></span>
+  <span class="note${c.hot ? ' hot' : ''}">${c.hot ? '<span class="dot-red"></span>' : ''}${h(c.status)}</span>${out('chev', 14)}</a>`).join('')}</div>`;
+}
+
+function featuresCard(m) {
+  const all = m.overview.features.filter((f) => !m.ui.featureChannel || f.channel === m.ui.featureChannel);
+  const shown = m.ui.showAll ? all : all.slice(0, 6);
+  const chans = [...new Set(m.overview.features.map((f) => f.channel))].sort();
+  const opt = (v, label) => `<option value="${h(v)}"${v === (m.ui.featureChannel || '') ? ' selected' : ''}>${h(label)}</option>`;
+  const filter = chans.length > 1
+    ? `<select class="pill-select" data-act="feature-channel" aria-label="Channel">${opt('', m.overview.project ? 'All channels' : 'All projects')}${chans.map((c) => opt(c, c)).join('')}</select>` : '';
+  const rows = shown.map((f) => `<div class="feat">
+  <div class="fname"><b>${h(f.name)}</b><a href="${m.href({ place: 'channel', channel: f.channel, project: null })}">${h(f.channel)}</a></div>
+  <span class="sqs">${f.squares.map(square).join('')}</span>
+  <span class="frac num"><b>${f.done}</b>/${f.total}</span>
+  <span class="note${f.hot ? ' hot' : ''}">${f.hot ? '<span class="dot-red"></span>' : ''}${h(f.status)}</span></div>`).join('')
+    || '<p class="ov-empty">Nothing in flight. Tasks with a <code>feature=</code> label group here.</p>';
+  const more = all.length > 6
+    ? `<button class="pill" data-act="show-all">${m.ui.showAll ? 'Show fewer' : `Show all ${all.length} features`}</button>` : '<span></span>';
+  const key = Object.entries(WORDS).map(([k, w]) => `<span><span class="sq s-${k}"></span>${w}</span>`).join('');
+  return card5('Features in flight', `<span class="sub">Needs you first, then running, then queued</span><span class="grow"></span>${filter}`,
+    `<div class="feats">${rows}</div><div class="ov-foot">${more}<span class="key">${key}</span></div>`, ' grow-card');
+}
+
+function forYouCard(m) {
+  const items = m.overview.forYou;
+  const count = items.length ? `<span class="count">${items.length}</span>` : '';
+  const oldest = items.length ? `<span class="sub">Oldest ${ago(items[0].at, m.now).replace(' ago', '')}</span>` : '';
+  const rows = items.slice(0, 6).map((x) => `<div class="inbox">
+  <span class="dot-red"></span><div class="what"><b>${h(x.title)}</b><span>${h(x.line)}</span></div>
+  <a class="pill${x.kind === 'answer' ? ' ink' : ''}" href="#/t/${encodeURIComponent(x.id)}">${x.action}</a></div>`).join('');
+  const more = items.length > 6 ? `<p class="ov-empty">and ${items.length - 6} more</p>` : '';
+  return card5(`For you ${count}`, `<span class="grow"></span>${oldest}`, rows ? rows + more : '<p class="ov-empty">Nothing needs you.</p>');
+}
+
+function workersCard(m) {
+  const w = m.overview.workers;
+  if (!w.rows.length) {
+    return card5('Workers', '', '<p class="ov-empty">No workers today. Start a team with <code>cork team up</code> in a project\'s folder.</p>');
+  }
+  const rows = w.rows.map((r) => `<div class="strip-row"><span class="model">${h(r.model)}</span>
+  <span class="bzs">${r.squares.map((q) => q
+    ? `<span class="bz l${q.level}" title="${h(r.model)} · ${clockH(q.from)}–${clockH(q.from + 7_200_000)} · ${pct(q.share)} busy · ${plural(q.tasks, 'task')}"></span>`
+    : '<span class="bz off"></span>').join('')}</span><span class="pct num">${pct(r.share)}</span></div>`).join('');
+  return card5('Workers', `<span class="sub">${pct(w.share)} busy today</span><span class="grow"></span><a class="link" href="${m.href({ place: 'workers' })}">Open ${out('chev', 12)}</a>`,
+    `<div class="strip-axis"><span></span><span class="ends"><span>12am</span><span>now</span></span></div>${rows}`);
+}
+
+function overviewView(m) {
+  const o = m.overview;
+  const t = m.stats?.total;
+  const cost = t ? `<span class="sub">· ${money(t.usage.cost_usd)} today</span>` : '';
+  const w = o.progress.total ? Math.round((100 * o.progress.done) / o.progress.total) : 0;
+  return `<div class="ov">
+  <header class="ov-title"><div><h1>${h(o.project || 'All projects')}</h1><p>${h(o.summary)}</p></div><span class="grow"></span>
+    <span class="sub num">${o.progress.done} of ${o.progress.total} done</span><span class="bar"><span data-w="${w}"></span></span>${cost}</header>
+  ${heatmap(o.activity, m)}
+  ${channelCards(m)}
+  <div class="ov-cols">${featuresCard(m)}<div class="ov-side">${forYouCard(m)}${workersCard(m)}</div></div>
+</div>`;
+}
+
 // The List view: one row per task, grouped by state (columns.js list()).
 function listView(m) {
   const cur = m.fields.find((f) => f.key === m.ui.sort && f.sort) || m.fields.find((f) => f.default);
@@ -191,6 +292,8 @@ ${pills ? `<div class="unsched">Not started yet: ${pills}</div>` : ''}
 }
 
 function place(root) {
+  for (const el of root.querySelectorAll('[data-col]')) if (el.parentElement.classList.contains('hm-months')) { el.style.gridColumn = `${el.dataset.col} / span 3`; el.style.gridRow = '1'; }
+  for (const el of root.querySelectorAll('[data-weeks]')) el.style.setProperty('--weeks', el.dataset.weeks);
   for (const el of root.querySelectorAll('[data-x]')) el.style.left = el.dataset.x + '%';
   for (const el of root.querySelectorAll('[data-w]')) el.style.width = el.dataset.w + '%';
 }
@@ -316,19 +419,23 @@ export function render(m) {
   set('menu', menu(m));
   set('tree', tree(m));
   set('crumbs', crumbs(m));
-  set('sum', sum(m));
-  set('views', views(m));
+  set('sum', m.overview ? '' : sum(m));
+  set('views', m.overview ? '' : views(m));
+  $('views').hidden = !!m.overview;
 
   const board = $('board');
   const focused = document.activeElement?.closest?.('.card')?.dataset.id;
   const before = still() ? null : rects(board);
-  board.classList.toggle('as-list', m.ui.view === 'list');
-  board.classList.toggle('as-timeline', m.ui.view === 'timeline');
-  const html = m.ui.view === 'list' ? listView(m)
+  const over = !!m.overview;
+  board.classList.toggle('as-overview', over);
+  board.classList.toggle('as-list', !over && m.ui.view === 'list');
+  board.classList.toggle('as-timeline', !over && m.ui.view === 'timeline');
+  const html = over ? overviewView(m)
+    : m.ui.view === 'list' ? listView(m)
     : m.ui.view === 'timeline' ? timelineView(m)
     : m.columns.map((c) => column(c, m)).join('');
   const changed = set('board', html);
-  if (changed && m.ui.view === 'timeline') place(board);
+  if (changed && (over || m.ui.view === 'timeline')) place(board);
   tick(m.now);
   if (changed && before) {
     for (const el of board.querySelectorAll('.card[data-id]')) {

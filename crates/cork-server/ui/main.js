@@ -4,6 +4,7 @@
 import { empty, apply, short } from './state.js';
 import { columns, list, LIST_FIELDS, timeline, SPANS, card, colour, sentence, startOfDay, reverse } from './columns.js';
 import { parse, href, tree, needsYou, workersBusy, scope, crumbs } from './places.js';
+import { overview } from './overview.js';
 import { render, gate, bind, highlight, tick } from './render.js';
 
 const API = '/v1';
@@ -20,6 +21,8 @@ let ui = {
   view: remembered('cork.view') || 'board', // 'board' | 'list' | 'timeline'
   span: remembered('cork.span'), // a SPANS key; null is the default
   sort: remembered('cork.sort'), // a LIST_FIELDS key; null is the default
+  showAll: false, // Features in flight: every feature, not the first six
+  featureChannel: null, // Features in flight: one channel only
 };
 let who = null;
 let stats = null;
@@ -125,6 +128,7 @@ function model() {
   return {
     ui: { ...ui, panel }, now: t, dark, live, liveText, stats, hover,
     place: ui.place, scope: here, href,
+    overview: ui.place.place === 'all' || ui.place.place === 'project' ? overview(s, here.project, t) : null,
     tree: tree(s), needsYou: needsYou(s), workersBusy: workersBusy(s), crumbs: crumbs(s, ui.place),
     board: who?.board, head: s.head,
     columns: ui.view === 'board' ? columns(s, view) : [],
@@ -166,7 +170,9 @@ function dispatch(a) {
       location.hash = href(channel ? { place: 'channel', project, channel } : { place: 'all' });
       return;
     }
-    case 'route': ui = { ...ui, place: parse(location.hash) }; break;
+    case 'route': ui = { ...ui, place: parse(location.hash), showAll: false, featureChannel: null }; break;
+    case 'show-all': ui = { ...ui, showAll: !ui.showAll }; break;
+    case 'feature-channel': ui = { ...ui, featureChannel: a.value }; break;
     case 'view': ui = { ...ui, view: a.page }; remember('cork.view', a.page === 'board' ? null : a.page); break;
     case 'span': ui = { ...ui, span: a.page }; remember('cork.span', a.page); break;
     case 'sort': ui = { ...ui, sort: a.page }; remember('cork.sort', a.page); break;
@@ -214,6 +220,10 @@ async function main() {
   setInterval(() => {
     if (document.visibilityState === 'visible') tick(now());
   }, 1000);
+  // The overview's busy strips follow the clock too, slowly.
+  setInterval(() => {
+    if (document.visibilityState === 'visible' && (ui.place.place === 'all' || ui.place.place === 'project')) draw();
+  }, 60000);
   // The Timeline slides with the clock; a few seconds is smooth enough.
   setInterval(() => {
     if (document.visibilityState === 'visible' && ui.view === 'timeline') draw();

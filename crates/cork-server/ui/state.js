@@ -38,6 +38,8 @@ function blank(id) {
     depends_on: [],
     replaces: null,
     replaced_by: null,
+    labels: {}, // key -> value, as posted (`feature=...` groups tasks, 27.11)
+    result: null,
     claim: null, // { claim_id, profile, person, claimed_at, expires_at }
     attempts: 0,
     question: null,
@@ -97,6 +99,7 @@ export function apply(s, e) {
       t.created_at = e.at;
       t.created_position = e.position;
       t.depends_on = d.depends_on || [];
+      t.labels = d.labels || {};
       t.replaces = d.replaces || null;
       t.state = (d.open_dependencies || []).length ? 'waiting' : 'ready';
       if (t.replaces) task(s, t.replaces).replaced_by = id;
@@ -131,6 +134,7 @@ export function apply(s, e) {
     case 'TaskCompleted':
       t.completed_by = t.claim ? t.claim.profile : null;
       t.completed_at = e.at;
+      t.result = d.result || null;
       endRun(t, e.at, 'completed');
       t.claim = null;
       t.state = 'completed';
@@ -175,6 +179,7 @@ export function apply(s, e) {
       t.attempts = 0;
       t.completed_at = null;
       t.completed_by = null;
+      t.result = null;
       t.reason = null;
       t.question = null;
       t.asked_by = null;
