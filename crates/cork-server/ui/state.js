@@ -40,6 +40,7 @@ function blank(id) {
     replaced_by: null,
     labels: {}, // key -> value, as posted (`feature=...` groups tasks, 27.11)
     result: null,
+    notes: [], // replies in the task's thread, oldest first: { position, at, by, text }
     claim: null, // { claim_id, profile, person, claimed_at, expires_at }
     attempts: 0,
     question: null,
@@ -89,7 +90,9 @@ export function apply(s, e) {
   const t = task(s, id);
   const d = e.data || {};
   t.updated_at = e.at;
-  t.history.push({ position: e.position, type: e.type, at: e.at, actor: e.actor });
+  // What a person would read about the event: the question, reason or result.
+  const said = d.question || d.reason || d.result || d.note || null;
+  t.history.push({ position: e.position, type: e.type, at: e.at, actor: e.actor, ...(said ? { text: String(said) } : {}) });
 
   switch (e.type) {
     case 'TaskCreated':
@@ -219,7 +222,13 @@ function message(s, e) {
     return;
   }
   const ls = m.labels || labels(e);
-  if (ls.usage !== 'attempt' || !m.data) return;
+  if (ls.usage !== 'attempt' || !m.data) {
+    // Any other reply in a task's thread is a note: from a person, the
+    // lead or the worker (27.9).
+    const t = s.tasks.get(tid);
+    if (t && m.text) t.notes.push({ position: e.position, at: e.at, by: (e.actor || m.actor || '').split(' via ')[0], text: String(m.text) });
+    return;
+  }
   // A `usage=attempt` reply (18): cost for the task, pool and model for
   // the worker. Nothing is guessed from profile names.
   const u = m.data;

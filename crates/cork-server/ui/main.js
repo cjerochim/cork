@@ -1,11 +1,12 @@
 // Wires the page together (HANDOFF 20, 27): sign in, replay the log, follow
 // the stream, and redraw from state and the address. The page only reads.
 
-import { empty, apply, short } from './state.js';
-import { columns, list, LIST_FIELDS, timeline, SPANS, card, colour, sentence, startOfDay, reverse } from './columns.js';
+import { empty, apply, short, head, dependents } from './state.js';
+import { columns, list, quick, LIST_FIELDS, timeline, SPANS, card, startOfDay, projectOf } from './columns.js';
+import { feed } from './feed.js';
 import { parse, href, tree, needsYou, workersBusy, scope, crumbs } from './places.js';
 import { overview } from './overview.js';
-import { render, gate, bind, highlight, tick } from './render.js';
+import { render, gate, bind } from './render.js';
 
 const API = '/v1';
 const store = (() => {
@@ -18,7 +19,9 @@ let s = empty();
 let ui = {
   theme: remembered('cork.theme'), // null follows the OS (20.3)
   place: parse(location.hash), // where you are (27.3): the address is the only source
-  view: remembered('cork.view') || 'board', // 'board' | 'list' | 'timeline'
+  view: remembered('cork.view') || 'feed', // a channel's view: 'feed' | 'board' | 'list' | 'timeline'
+  oview: remembered('cork.oview') || 'overview', // an overview page's: 'overview' | 'feed'
+  quick: null, // the header pill: null (all) | 'attention' | 'claimed'
   span: remembered('cork.span'), // a SPANS key; null is the default
   sort: remembered('cork.sort'), // a LIST_FIELDS key; null is the default
   showAll: false, // Features in flight: every feature, not the first six
@@ -29,7 +32,6 @@ let stats = null;
 let live = false;
 let liveText = 'connecting';
 let skew = 0; // server clock minus ours, from the API's `now`
-let hover = null;
 
 const now = () => Date.now() + skew;
 
@@ -101,7 +103,7 @@ function refreshStats(delay = 2000) {
   statsTimer = setTimeout(async () => {
     statsTimer = null;
     try {
-      stats = await api(`/stats?since=${startOfDay(now())}&by=pool`);
+      stats = await api(`/stats?since=${startOfDay(now())}&by=channel`);
       draw();
     } catch { /* the board still works without cost numbers */ }
   }, delay);
@@ -113,39 +115,63 @@ function signedOut(title) {
   gate(title, 'Run <code>cork inspect</code> to open the board again.');
 }
 
+// Today's cost in a scope, from /v1/stats by channel (20.7): everything,
+// a project's channels, or one channel. null until the numbers arrive.
+function cost(project, channel) {
+  if (!stats) return null;
+  if (!project && !channel) return stats.total.usage.cost_usd;
+  return stats.groups
+    .filter((g) => (channel ? g.key === channel : projectOf(s, g.key) === project))
+    .reduce((n, g) => n + g.usage.cost_usd, 0);
+}
+
+// The header over a channel's views, or a project's or everything's Feed.
+function channelHead(here, t) {
+  const ts = [...s.tasks.values()].filter((x) => x.created_position &&
+    (here.channel ? x.channel === here.channel : !here.project || projectOf(s, x.channel) === here.project));
+  const day = startOfDay(t);
+  const done = ts.filter((x) => x.state === 'completed' && x.completed_at >= day).length;
+  const open = ts.filter((x) => ['waiting', 'ready', 'claimed', 'blocked'].includes(x.state)).length;
+  const failed = ts.filter((x) => x.state === 'failed' && !x.replaced_by).length;
+  const workers = new Set(ts.filter((x) => x.state === 'claimed' && x.claim).map((x) => x.claim.profile)).size;
+  const name = here.channel ? (here.project ? here.channel.slice(here.project.length + 1) : here.channel) : here.project || 'All projects';
+  const bits = [`${open} open`, workers ? `${workers} ${workers === 1 ? 'worker' : 'workers'} on it` : 'no worker on it', `${done} done today`];
+  return { name, summary: bits.join(' · '), done, total: open + failed + done, cost: cost(here.project, here.channel) };
+}
+
 // The view model: everything render() draws, derived from state and ui.
 function model() {
   const t = now();
   const here = scope(s, ui.place);
-  const view = { now: t, dayStart: startOfDay(t), channel: here.channel, project: here.project, sort: ui.sort, span: ui.span };
-  const rev = reverse(s);
+  const p = ui.place.place;
+  const overviewPlace = p === 'all' || p === 'project' || p === 'workers';
+  const v = overviewPlace ? ui.oview : ui.view;
+  const view = { now: t, dayStart: startOfDay(t), channel: here.channel, project: here.project, sort: ui.sort, span: ui.span, quick: ui.quick };
   const busy = new Set();
   for (const x of s.tasks.values()) if (x.state === 'claimed' && x.claim) busy.add(x.claim.profile);
   const dark = ui.theme ? ui.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
   // Until a task and Workers have their own pages (27.13), they open as the panel.
-  const panel = ui.place.place === 'task' ? { kind: 'task', id: ui.place.id }
-    : ui.place.place === 'workers' ? { kind: 'workers' } : null;
+  const panel = p === 'task' ? { kind: 'task', id: ui.place.id } : p === 'workers' ? { kind: 'workers' } : null;
   return {
-    ui: { ...ui, panel }, now: t, dark, live, liveText, stats, hover,
-    place: ui.place, scope: here, href,
-    overview: ui.place.place === 'all' || ui.place.place === 'project' ? overview(s, here.project, t) : null,
+    ui: { ...ui, panel }, now: t, dark, live, liveText,
+    place: ui.place, scope: here, href, view: v, overviewPlace,
+    cost: cost(here.project, here.channel),
+    overview: v === 'overview' ? overview(s, here.project, t) : null,
+    channelHead: v !== 'overview' ? channelHead(here, t) : null,
+    quick: v !== 'overview' ? quick(s, view) : [],
     tree: tree(s), needsYou: needsYou(s), workersBusy: workersBusy(s), crumbs: crumbs(s, ui.place),
-    board: who?.board, head: s.head,
-    columns: ui.view === 'board' ? columns(s, view) : [],
-    list: ui.view === 'list' ? list(s, view) : [],
+    board: who?.board, head: (id) => head(s, id), dependents: (id) => dependents(s, id),
+    columns: v === 'board' ? columns(s, view) : [],
+    list: v === 'list' ? list(s, view) : [],
     fields: LIST_FIELDS,
-    timeline: ui.view === 'timeline' ? timeline(s, view) : null,
+    timeline: v === 'timeline' ? timeline(s, view) : null,
     spans: SPANS,
+    feed: v === 'feed' ? feed(s, view) : null,
     workers: s.workers,
     busy,
-    // A task's root message arrives just before its TaskCreated: show one line, not two.
-    recent: s.recent
-      .filter((e) => !(e.type === 'MessagePosted' && e.data?.id === e.data?.thread_id && s.tasks.get(e.data.id)?.created_position))
-      .map((e) => ({ ...e, words: sentence(s, e) })),
     task: (id) => s.tasks.get(id),
-    card: (x) => card(s, x, t, rev),
+    card: (x) => card(s, x, t),
     short,
-    colour,
   };
 }
 
@@ -170,10 +196,25 @@ function dispatch(a) {
       location.hash = href(channel ? { place: 'channel', project, channel } : { place: 'all' });
       return;
     }
-    case 'route': ui = { ...ui, place: parse(location.hash), showAll: false, featureChannel: null }; break;
+    case 'route': {
+      const next = parse(location.hash);
+      // A new place starts unfiltered; opening a task keeps the pills of its channel.
+      const keep = next.place === 'task' || ui.place.place === 'task';
+      ui = { ...ui, place: next, showAll: false, featureChannel: null, quick: keep ? ui.quick : null };
+      break;
+    }
+    case 'quick': ui = { ...ui, quick: a.page || null }; break;
     case 'show-all': ui = { ...ui, showAll: !ui.showAll }; break;
     case 'feature-channel': ui = { ...ui, featureChannel: a.value }; break;
-    case 'view': ui = { ...ui, view: a.page }; remember('cork.view', a.page === 'board' ? null : a.page); break;
+    case 'view':
+      if (a.page === 'overview' || (a.page === 'feed' && ['all', 'project', 'workers'].includes(ui.place.place))) {
+        ui = { ...ui, oview: a.page };
+        remember('cork.oview', a.page === 'overview' ? null : a.page);
+      } else {
+        ui = { ...ui, view: a.page };
+        remember('cork.view', a.page === 'feed' ? null : a.page);
+      }
+      break;
     case 'span': ui = { ...ui, span: a.page }; remember('cork.span', a.page); break;
     case 'sort': ui = { ...ui, sort: a.page }; remember('cork.sort', a.page); break;
     case 'theme': {
@@ -181,14 +222,6 @@ function dispatch(a) {
       ui = { ...ui, theme: dark ? 'light' : 'dark' };
       remember('cork.theme', ui.theme);
       break;
-    }
-    case 'hover': {
-      const t = a.id && s.tasks.get(a.id);
-      if (!t) { hover = null; highlight(null, []); return; }
-      const c = card(s, t, now());
-      hover = { self: a.id, links: [...c.waits_for, ...c.waited_by] };
-      highlight(hover.self, hover.links);
-      return; // hover never redraws the board
     }
     default: return;
   }
@@ -216,17 +249,13 @@ async function main() {
   draw();
   follow();
   refreshStats(0);
-  // Lease bars move once a second, only while the tab shows.
-  setInterval(() => {
-    if (document.visibilityState === 'visible') tick(now());
-  }, 1000);
   // The overview's busy strips follow the clock too, slowly.
   setInterval(() => {
     if (document.visibilityState === 'visible' && (ui.place.place === 'all' || ui.place.place === 'project')) draw();
   }, 60000);
   // The Timeline slides with the clock; a few seconds is smooth enough.
   setInterval(() => {
-    if (document.visibilityState === 'visible' && ui.view === 'timeline') draw();
+    if (document.visibilityState === 'visible' && ui.view === 'timeline' && ui.place.place === 'channel') draw();
   }, 5000);
 }
 
