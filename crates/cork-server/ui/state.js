@@ -9,6 +9,7 @@ export function empty() {
     workers: new Map(), // profile -> { profile, pool, model, seen_at }
     fleets: new Map(), // fleet name -> { up, at, project, team, pools: [{ name, model, workers, paused }] }
     titles: new Map(), // thread id -> first line of its root message
+    briefs: new Map(), // thread id -> the root message in full (a task's prompt)
     recent: [], // the last few events, newest last, for the event strip
   };
 }
@@ -29,6 +30,7 @@ function blank(id) {
   return {
     id,
     title: '',
+    brief: '', // the root message in full: the task's prompt
     channel: '',
     owner: '',
     state: 'ready',
@@ -50,7 +52,7 @@ function blank(id) {
     completed_at: null,
     completed_by: null,
     cost: 0,
-    history: [], // { position, type, at, actor }
+    history: [], // { position, type, at, actor, by, text }
     // Each time a worker held it, for the Timeline: { profile, start, end,
     // outcome, wait_end }. end is null while it runs; wait_end is when a
     // question was answered (null while it waits on a person).
@@ -92,11 +94,14 @@ export function apply(s, e) {
   t.updated_at = e.at;
   // What a person would read about the event: the question, reason or result.
   const said = d.question || d.reason || d.result || d.note || null;
-  t.history.push({ position: e.position, type: e.type, at: e.at, actor: e.actor, ...(said ? { text: String(said) } : {}) });
+  // `by` is the worker the event is about: who claimed it, or who held it.
+  const by = e.type === 'TaskClaimed' ? who(d.holder) : t.claim ? t.claim.profile : null;
+  t.history.push({ position: e.position, type: e.type, at: e.at, actor: e.actor, by, ...(said ? { text: String(said) } : {}) });
 
   switch (e.type) {
     case 'TaskCreated':
       t.title = s.titles.get(id) || t.title;
+      t.brief = s.briefs.get(id) || t.brief;
       t.channel = d.channel || e.channel || '';
       t.owner = d.owner || '';
       t.created_at = e.at;
@@ -217,8 +222,12 @@ function message(s, e) {
   // The root message of a task's thread is its title.
   if (m.id && m.id === tid) {
     s.titles.set(tid, firstLine(m.text));
+    s.briefs.set(tid, String(m.text || ''));
     const t = s.tasks.get(tid);
-    if (t) t.title = firstLine(m.text);
+    if (t) {
+      t.title = firstLine(m.text);
+      t.brief = String(m.text || '');
+    }
     return;
   }
   const ls = m.labels || labels(e);

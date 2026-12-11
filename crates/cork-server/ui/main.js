@@ -1,11 +1,12 @@
 // Wires the page together (HANDOFF 20, 27): sign in, replay the log, follow
 // the stream, and redraw from state and the address. The page only reads.
 
-import { empty, apply, short, head, dependents } from './state.js';
+import { empty, apply, short } from './state.js';
 import { columns, list, quick, LIST_FIELDS, timeline, SPANS, card, startOfDay, projectOf } from './columns.js';
 import { feed } from './feed.js';
 import { parse, href, tree, needsYou, workersBusy, scope, crumbs } from './places.js';
 import { overview } from './overview.js';
+import { taskPage } from './task.js';
 import { render, gate, bind } from './render.js';
 
 const API = '/v1';
@@ -145,22 +146,23 @@ function model() {
   const here = scope(s, ui.place);
   const p = ui.place.place;
   const overviewPlace = p === 'all' || p === 'project' || p === 'workers';
-  const v = overviewPlace ? ui.oview : ui.view;
+  const v = p === 'task' ? null : overviewPlace ? ui.oview : ui.view;
   const view = { now: t, dayStart: startOfDay(t), channel: here.channel, project: here.project, sort: ui.sort, span: ui.span, quick: ui.quick };
   const busy = new Set();
   for (const x of s.tasks.values()) if (x.state === 'claimed' && x.claim) busy.add(x.claim.profile);
   const dark = ui.theme ? ui.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
-  // Until a task and Workers have their own pages (27.13), they open as the panel.
-  const panel = p === 'task' ? { kind: 'task', id: ui.place.id } : p === 'workers' ? { kind: 'workers' } : null;
+  // Until Workers has its own page (27.13), it opens as the panel.
+  const panel = p === 'workers' ? { kind: 'workers' } : null;
   return {
     ui: { ...ui, panel }, now: t, dark, live, liveText,
     place: ui.place, scope: here, href, view: v, overviewPlace,
     cost: cost(here.project, here.channel),
     overview: v === 'overview' ? overview(s, here.project, t) : null,
-    channelHead: v !== 'overview' ? channelHead(here, t) : null,
-    quick: v !== 'overview' ? quick(s, view) : [],
+    channelHead: v && v !== 'overview' ? channelHead(here, t) : null,
+    quick: v && v !== 'overview' ? quick(s, view) : [],
+    taskPage: p === 'task' ? taskPage(s, ui.place.id, t) : null,
     tree: tree(s), needsYou: needsYou(s), workersBusy: workersBusy(s), crumbs: crumbs(s, ui.place),
-    board: who?.board, head: (id) => head(s, id), dependents: (id) => dependents(s, id),
+    board: who?.board,
     columns: v === 'board' ? columns(s, view) : [],
     list: v === 'list' ? list(s, view) : [],
     fields: LIST_FIELDS,
@@ -200,10 +202,11 @@ function dispatch(a) {
       const next = parse(location.hash);
       // A new place starts unfiltered; opening a task keeps the pills of its channel.
       const keep = next.place === 'task' || ui.place.place === 'task';
-      ui = { ...ui, place: next, showAll: false, featureChannel: null, quick: keep ? ui.quick : null };
+      ui = { ...ui, place: next, showAll: false, featureChannel: null, fullBrief: false, quick: keep ? ui.quick : null };
       break;
     }
     case 'quick': ui = { ...ui, quick: a.page || null }; break;
+    case 'brief': ui = { ...ui, fullBrief: !ui.fullBrief }; break;
     case 'show-all': ui = { ...ui, showAll: !ui.showAll }; break;
     case 'feature-channel': ui = { ...ui, featureChannel: a.value }; break;
     case 'view':
