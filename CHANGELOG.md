@@ -5,6 +5,14 @@ All notable changes to Cork are listed here. The format follows [Keep a Changelo
 New sections are written by release-plz from commit prefixes (`feat:`, `fix:` and so on) and can be edited in the release pull request before it merges. See [docs/releasing.md](docs/releasing.md).
 
 ## [Unreleased]
+## [0.6.0](https://github.com/cjerochim/cork/compare/v0.5.0...v0.6.0) - 2026-12-11
+
+### Added
+
+- *(board)* channel views: Feed, Board v2, List and Timeline
+- *(board)* overview pages for All projects and each project
+- *(board)* new page shell with an address for every place
+
 ## [0.5.0](https://github.com/cjerochim/cork/compare/v0.4.0...v0.5.0) - 2026-12-08
 
 ### Added
