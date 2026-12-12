@@ -33,7 +33,10 @@ export function discussion(s, t) {
       continue;
     }
     if (e.type === 'TaskUnblocked') {
-      out.push(e.text
+      // An answer from the page is a reply, then the unblock with the same
+      // words (27.10): say it once.
+      const said = e.text && t.notes.some((n) => n.text === e.text && n.position < e.position && e.position - n.position <= 5);
+      out.push(e.text && !said
         ? { kind: 'msg', position: e.position, at: e.at, who: person(e.actor), text: e.text, answer: true }
         : { kind: 'line', position: e.position, at: e.at, who: person(e.actor), text: 'answered', mark: 'answer' });
       continue;

@@ -46,6 +46,7 @@ function blank(id) {
     claim: null, // { claim_id, profile, person, claimed_at, expires_at }
     attempts: 0,
     question: null,
+    options: [], // suggested answers to the question (27.10)
     asked_by: null,
     asked_at: null,
     reason: null,
@@ -160,11 +161,13 @@ export function apply(s, e) {
       t.claim = null;
       t.state = 'blocked';
       t.question = d.question || '';
+      t.options = Array.isArray(d.options) ? d.options.map(String) : [];
       break;
     case 'TaskUnblocked': {
       const r = t.runs.at(-1);
       if (r && r.outcome === 'blocked' && r.wait_end === null) r.wait_end = e.at;
       t.state = 'ready';
+      t.options = [];
       break;
     }
     case 'TaskCanceled':
@@ -190,6 +193,7 @@ export function apply(s, e) {
       t.result = null;
       t.reason = null;
       t.question = null;
+      t.options = [];
       t.asked_by = null;
       t.asked_at = null;
       break;

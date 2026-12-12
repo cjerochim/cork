@@ -173,8 +173,17 @@ fn key(secret: &str) -> String {
 #[derive(Debug, Clone)]
 struct Grant {
     person: String,
+    /// An operate session may also answer, note, retry and cancel (27.10).
+    operate: bool,
     epoch: String,
     until: Instant,
+}
+
+/// Who a live session acts for, and whether it may write.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Session {
+    pub person: String,
+    pub operate: bool,
 }
 
 /// Codes and sessions, in memory only: a restart ends them all (20.6).
@@ -200,8 +209,9 @@ fn keep(map: &mut HashMap<String, Grant>, max: usize, now: Instant) {
 }
 
 impl Sessions {
-    /// A one-time code for `person`, valid for [`CODE_TTL`].
-    pub fn issue(&self, person: &str, epoch: &str) -> std::io::Result<String> {
+    /// A one-time code for `person`, valid for [`CODE_TTL`]. With `operate`
+    /// the session it opens may also write (27.10).
+    pub fn issue(&self, person: &str, epoch: &str, operate: bool) -> std::io::Result<String> {
         let code = random_hex()?;
         let now = Instant::now();
         let mut codes = self.codes.lock().unwrap();
@@ -210,6 +220,7 @@ impl Sessions {
             key(&code),
             Grant {
                 person: person.into(),
+                operate,
                 epoch: epoch.into(),
                 until: now + CODE_TTL,
             },
@@ -219,7 +230,7 @@ impl Sessions {
 
     /// Trade a code for a session id. A code works once, and only while
     /// the credential it was issued under is still current.
-    pub fn redeem(&self, code: &str, epoch: &str) -> Option<(String, String)> {
+    pub fn redeem(&self, code: &str, epoch: &str) -> Option<(String, Session)> {
         let now = Instant::now();
         let g = self.codes.lock().unwrap().remove(&key(code))?;
         if g.until <= now || g.epoch != epoch {
@@ -228,7 +239,10 @@ impl Sessions {
         let id = random_hex().ok()?;
         let mut live = self.live.lock().unwrap();
         keep(&mut live, MAX_SESSIONS, now);
-        let person = g.person.clone();
+        let session = Session {
+            person: g.person.clone(),
+            operate: g.operate,
+        };
         live.insert(
             key(&id),
             Grant {
@@ -236,16 +250,19 @@ impl Sessions {
                 ..g
             },
         );
-        Some((id, person))
+        Some((id, session))
     }
 
-    /// The person a session acts for, if it is still live.
-    pub fn check(&self, id: &str, epoch: &str) -> Option<String> {
+    /// Who a session acts for, if it is still live.
+    pub fn check(&self, id: &str, epoch: &str) -> Option<Session> {
         let now = Instant::now();
         let mut live = self.live.lock().unwrap();
         let k = key(id);
         match live.get(&k) {
-            Some(g) if g.until > now && g.epoch == epoch => Some(g.person.clone()),
+            Some(g) if g.until > now && g.epoch == epoch => Some(Session {
+                person: g.person.clone(),
+                operate: g.operate,
+            }),
             Some(_) => {
                 live.remove(&k);
                 None
@@ -283,19 +300,26 @@ mod tests {
     #[test]
     fn a_code_works_once() {
         let s = Sessions::default();
-        let c = s.issue("chris", "e1").unwrap();
+        let c = s.issue("chris", "e1", false).unwrap();
         let (id, p) = s.redeem(&c, "e1").unwrap();
-        assert_eq!(p, "chris");
+        assert_eq!(p.person, "chris");
+        assert!(!p.operate);
         assert!(s.redeem(&c, "e1").is_none());
-        assert_eq!(s.check(&id, "e1").as_deref(), Some("chris"));
+        assert_eq!(s.check(&id, "e1"), Some(p));
+        let c = s.issue("chris", "e1", true).unwrap();
+        let (id, _) = s.redeem(&c, "e1").unwrap();
+        assert!(
+            s.check(&id, "e1").unwrap().operate,
+            "the scope lasts with the session"
+        );
     }
 
     #[test]
     fn a_new_epoch_ends_codes_and_sessions() {
         let s = Sessions::default();
-        let c = s.issue("chris", "e1").unwrap();
+        let c = s.issue("chris", "e1", true).unwrap();
         assert!(s.redeem(&c, "e2").is_none());
-        let c = s.issue("chris", "e1").unwrap();
+        let c = s.issue("chris", "e1", true).unwrap();
         let (id, _) = s.redeem(&c, "e1").unwrap();
         assert!(s.check(&id, "e2").is_none());
         assert!(s.check(&id, "e1").is_none(), "an ended session stays ended");

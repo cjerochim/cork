@@ -991,9 +991,11 @@ pub async fn effective_state_matches_core<S: Store>(s: Arc<S>) {
                     .unwrap();
             }
             Some("block") => {
-                decide(&*s, &t.id, 200, |t| t.block(200, "c", "why?".into()))
-                    .await
-                    .unwrap();
+                decide(&*s, &t.id, 200, |t| {
+                    t.block(200, "c", "why?".into(), vec![])
+                })
+                .await
+                .unwrap();
             }
             Some("cancel") => {
                 decide(&*s, &t.id, 200, |t| {

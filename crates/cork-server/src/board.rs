@@ -1160,7 +1160,9 @@ impl<S: Store> Board<S> {
                     Settle::Complete => task.complete(now, c, req.result)?,
                     Settle::Fail => task.fail(now, c, req.reason.unwrap_or_default())?,
                     Settle::Release => task.release(now, c)?,
-                    Settle::Block => task.block(now, c, req.question.unwrap_or_default())?,
+                    Settle::Block => {
+                        task.block(now, c, req.question.unwrap_or_default(), req.options)?
+                    }
                     Settle::Unblock => task.unblock(now, &actor, req.note)?,
                     Settle::Cancel => task.cancel(now, &actor, req.reason)?,
                     Settle::Reopen => {

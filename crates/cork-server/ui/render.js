@@ -327,21 +327,30 @@ function trace(m, p) {
   const rows = p.discussion.map((x) => {
     const t = `<span class="when">${h(stamp(x.at, m.now))}</span>`;
     if (x.kind === 'line') {
-      const who = x.who ? `<b>${h(x.who)}</b> ` : '';
+      const who = x.who ? `<b>${h(m.me && x.who === m.me ? 'You' : x.who)}</b> ` : '';
       return `<li class="tr-line"><span class="tr-dot${x.mark && LINE_MARK[x.mark] ? ` s-${LINE_MARK[x.mark]}` : ''}"></span><span class="tr-text">${who}${h(x.text)}</span>${t}</li>`;
     }
     const cls = x.open ? ' open' : x.hot ? ' hot' : '';
     const tag = x.open ? '<span class="tag-ask">asks you</span>' : x.ask ? '<span class="muted">asked</span>' : '';
-    return `<li class="tr-msg${cls}"${x.open ? ' id="the-ask"' : ''}><span class="tr-dot"></span><div class="bubble">
-  <div class="b-head">${avatar(x.who)}<b>${h(x.who)}</b>${tag}${t}</div>
+    const name = m.me && x.who === m.me ? 'You' : x.who;
+    return `<li class="tr-msg${cls}${name === 'You' ? ' you' : ''}"${x.open ? ' id="the-ask"' : ''}><span class="tr-dot"></span><div class="bubble">
+  <div class="b-head">${avatar(x.who)}<b>${h(name)}</b>${tag}${t}</div>
   <div class="b-text">${h(x.text)}</div></div></li>`;
   }).join('');
   const c = p.composer;
-  const pills = c.options.map((o) => `<button class="pill" disabled>${h(o)}</button>`).join('');
+  const can = m.canWrite;
+  const off = can && !m.ui.sending ? '' : ' disabled';
+  const pills = c.options.map((o) => `<button class="pill${m.ui.draft === o ? ' on' : ''}" data-act="option" data-page="${h(o)}"${off}>${h(o)}</button>`).join('');
+  const note = !can ? '<span class="muted">Read-only: run <code>cork board open</code> to reply here</span>'
+    : m.ui.writeError ? `<span class="c-err">${h(m.ui.writeError)}</span>`
+    : m.ui.sending ? '<span class="muted">Sending…</span>'
+    : `<span class="muted">${c.mode === 'answer' ? 'Sends your answer and puts the task back in the queue' : c.mode === 'note' ? 'The worker reads notes as it goes' : 'Adds a comment to the task'}</span>`;
+  const label = c.mode === 'answer' ? 'Answer' : 'Send';
   return `<ol class="trace">${rows}</ol>
-<div class="composer" id="composer">
-  <textarea rows="2" placeholder="${h(c.placeholder)}" disabled aria-label="${h(c.placeholder)}"></textarea>
-  <div class="c-foot">${pills ? `<span class="c-opts">${pills}</span>` : ''}<span class="grow"></span><span class="muted">Read-only for now</span><button class="btn ink" disabled>Send</button></div>
+<div class="composer${c.mode === 'answer' ? ' asks' : ''}" id="composer">
+  <textarea id="composer-text" rows="2" placeholder="${h(c.placeholder)}" aria-label="${h(c.placeholder)}"${off}>${h(m.ui.draft)}</textarea>
+  ${pills ? `<div class="c-opts">${pills}</div>` : ''}
+  <div class="c-foot">${note}<span class="grow"></span><button class="btn ink" data-act="send"${off} title="${label} (⌘↵)">${label}</button></div>
 </div>`;
 }
 
@@ -371,8 +380,11 @@ function taskView(m) {
     ['Cost', money(d.cost)],
     d.labels.length && ['Labels', d.labels.map((l) => `<span class="chip">${h(l)}</span>`).join(' ')],
   ]);
-  const acts = [p.can.retry && 'Retry', p.can.cancel && 'Cancel'].filter(Boolean)
-    .map((a) => `<button class="btn" disabled title="Arrives with writing from the page">${a}</button>`).join('');
+  const dis = m.canWrite && !m.ui.sending ? '' : ` disabled title="${m.canWrite ? 'Sending…' : 'Read-only: run cork board open to change tasks'}"`;
+  const acts = [
+    p.can.retry && `<button class="btn" data-act="retry"${dis}>Retry</button>`,
+    p.can.cancel && `<button class="btn${m.ui.confirmCancel ? ' danger' : ''}" data-act="cancel"${dis}>${m.ui.confirmCancel ? 'Cancel this task?' : 'Cancel'}</button>`,
+  ].filter(Boolean).join('');
   return `<div class="tp">
 <div class="tp-main">
   <div class="tp-id">${idChip(p.id, p.short)}${p.feature ? `<span class="sep">›</span><span>${h(p.feature)}</span>` : ''}</div>
@@ -559,6 +571,8 @@ export function render(m) {
     }
   }
   renderFind(m);
+  const ta = $('composer-text');
+  if (ta && ta.value !== m.ui.draft) ta.value = m.ui.draft;
 }
 
 // Only touch a region when its HTML changed, so an open menu or a hover
@@ -567,7 +581,16 @@ const last = new Map();
 function set(id, html) {
   if (last.get(id) === html) return false;
   last.set(id, html);
-  $(id).innerHTML = html;
+  const el = $(id);
+  // A redraw keeps the field you are typing in, and where you are in it.
+  const a = document.activeElement;
+  const keep = a && a.id && el.contains(a) ? { id: a.id, from: a.selectionStart, to: a.selectionEnd } : null;
+  el.innerHTML = html;
+  if (keep) {
+    const b = document.getElementById(keep.id);
+    b?.focus();
+    if (b && keep.from != null) try { b.setSelectionRange(keep.from, keep.to); } catch { /* not a text field */ }
+  }
   return true;
 }
 
@@ -628,10 +651,18 @@ export function bind(dispatch) {
   });
   $('theme').addEventListener('click', () => dispatch({ type: 'theme' }));
   $('find-input').addEventListener('input', (ev) => dispatch({ type: 'find-q', value: ev.target.value }));
+  document.addEventListener('input', (ev) => {
+    if (ev.target.id === 'composer-text') dispatch({ type: 'draft', value: ev.target.value });
+  });
   document.addEventListener('keydown', (ev) => {
     if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'k') {
       ev.preventDefault();
       dispatch({ type: 'find-open' });
+      return;
+    }
+    if (ev.target.id === 'composer-text' && ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) {
+      ev.preventDefault();
+      dispatch({ type: 'send' });
       return;
     }
     const finding = !$('find-modal').hidden;
@@ -640,7 +671,7 @@ export function bind(dispatch) {
     if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
       ev.preventDefault();
       dispatch({ type: 'find-move', page: ev.key === 'ArrowDown' ? 1 : -1 });
-    } else if (ev.key === 'Enter' && !ev.isComposing) {
+    } else if (ev.key === 'Enter' && !ev.isComposing && ev.target.id !== 'composer-text') {
       ev.preventDefault();
       dispatch({ type: 'find-go' });
     }

@@ -23,9 +23,13 @@ fn http() -> reqwest::Client {
 
 /// A fresh code from `POST /v1/sessions`, with the token.
 async fn code(d: &Daemon) -> String {
+    code_for(d, "read").await
+}
+
+async fn code_for(d: &Daemon, scope: &str) -> String {
     let r = d
         .client("")
-        .post("/sessions", json!({"scope": "read"}))
+        .post("/sessions", json!({ "scope": scope }))
         .await
         .ok();
     assert_eq!(r["expires_in_ms"], 60_000);
@@ -176,6 +180,104 @@ async fn a_code_signs_in_once_and_the_session_only_reads() {
     assert_eq!(s, 401);
 }
 
+/// A write the way the page sends it: cookie, `X-Cork-UI` and Origin.
+async fn page_post(d: &Daemon, path: &str, cookie: &str, body: Value, ui: bool) -> (u16, Value) {
+    let mut r = http()
+        .post(format!("{}/v1{path}", root(d)))
+        .header(COOKIE, cookie)
+        .header(ORIGIN, root(d))
+        .json(&body);
+    if ui {
+        r = r.header("x-cork-ui", "1");
+    }
+    let r = r.send().await.unwrap();
+    let s = r.status().as_u16();
+    (s, r.json().await.unwrap_or(Value::Null))
+}
+
+#[tokio::test]
+async fn an_operate_session_answers_notes_retries_and_cancels_only() {
+    let d = Daemon::start().await;
+    let lead = d.client("lead");
+    let w = d.client("w1");
+    let t = lead.create("work", "Pick a port", json!({})).await;
+    let id = t["task"]["id"].as_str().unwrap().to_string();
+    let c = w.claim(json!({ "task_id": id })).await.ok();
+    let claim_id = c["claim_id"].as_str().unwrap().to_string();
+    let r = w
+        .settle(
+            &id,
+            "block",
+            json!({ "claim_id": claim_id, "question": "Which port?", "options": ["8080", "9090"] }),
+        )
+        .await
+        .ok();
+    assert_eq!(r["task"]["options"], json!(["8080", "9090"]));
+
+    let (status, set) = redeem(&d, &code_for(&d, "operate").await).await;
+    assert_eq!(status, 200);
+    let cookie = pair(&set.unwrap());
+
+    // Without the header, or to any other route, a write is refused.
+    let note = json!({ "text": "Use 8080" });
+    let (s, _) = page_post(
+        &d,
+        &format!("/threads/{id}/replies"),
+        &cookie,
+        note.clone(),
+        false,
+    )
+    .await;
+    assert_eq!(s, 403);
+    let (s, e) = with_cookie(&d, reqwest::Method::POST, "/tasks", &cookie).await;
+    assert_eq!(s, 403, "{e}");
+    let (s, _) = page_post(
+        &d,
+        "/tasks",
+        &cookie,
+        json!({"channel": "work", "text": "x"}),
+        true,
+    )
+    .await;
+    assert_eq!(s, 403, "posting a task is not a page write");
+    let (s, _) = page_post(
+        &d,
+        &format!("/tasks/{id}/complete"),
+        &cookie,
+        json!({}),
+        true,
+    )
+    .await;
+    assert_eq!(s, 403);
+
+    // Answer: a reply, then unblock with the answer as its note.
+    let (s, e) = page_post(&d, &format!("/threads/{id}/replies"), &cookie, note, true).await;
+    assert_eq!(s, 200, "{e}");
+    let (s, e) = page_post(
+        &d,
+        &format!("/tasks/{id}/unblock"),
+        &cookie,
+        json!({ "note": "Use 8080" }),
+        true,
+    )
+    .await;
+    assert_eq!(s, 200, "{e}");
+    assert_eq!(e["task"]["state"], "ready");
+
+    // Cancel, then retry (reopen).
+    let (s, e) = page_post(&d, &format!("/tasks/{id}/cancel"), &cookie, json!({}), true).await;
+    assert_eq!(s, 200, "{e}");
+    assert_eq!(e["task"]["state"], "canceled");
+    let (s, e) = page_post(&d, &format!("/tasks/{id}/reopen"), &cookie, json!({}), true).await;
+    assert_eq!(s, 200, "{e}");
+    assert_eq!(e["task"]["state"], "ready");
+
+    // A read session still writes nothing, header or not.
+    let read = pair(&redeem(&d, &code(&d).await).await.1.unwrap());
+    let (s, _) = page_post(&d, &format!("/tasks/{id}/cancel"), &read, json!({}), true).await;
+    assert_eq!(s, 403);
+}
+
 #[tokio::test]
 async fn redeem_needs_the_header_and_an_allowed_origin() {
     let d = Daemon::start().await;
@@ -207,7 +309,7 @@ async fn redeem_needs_the_header_and_an_allowed_origin() {
 }
 
 #[tokio::test]
-async fn sessions_need_the_token_and_only_read_scope() {
+async fn sessions_need_the_token_and_a_known_scope() {
     let d = Daemon::start().await;
     let mut c = d.client("");
     let r = c.post("/sessions", json!({"scope": "write"})).await;

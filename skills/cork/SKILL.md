@@ -40,7 +40,9 @@ How your run ends decides the task:
   the reason. Fail on purpose when the task cannot be done, and say why.
 - **You need a person**: run `cork task block "$CORK_TASK" "<question>"`,
   then exit. The task waits for an answer and nothing is settled. A later
-  attempt sees your question and the answer in `CORK_PREVIOUS`.
+  attempt sees your question and the answer in `CORK_PREVIOUS`. When the
+  answer is one of a few choices, add each with `--option "<answer>"`: the
+  board shows them as buttons.
 
 ### Work so a crash costs nothing
 
@@ -132,7 +134,7 @@ cork task claim --ready work/ --wait 5m
 cork task complete <id> "result"
 cork task fail <id> "reason"
 cork task release <id>           # give it back without using an attempt
-cork task block <id> "question"
+cork task block <id> "question" [--option "answer"]...
 cork task unblock <id> "answer"  # a person, after replying
 ```
 
