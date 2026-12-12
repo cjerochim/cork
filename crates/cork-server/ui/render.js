@@ -266,7 +266,12 @@ function listView(m) {
 // percentages in data attributes; place() sets them through CSSOM, as the
 // CSP wants.
 const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-const dur = (ms) => (ms < 3_600_000 ? `${Math.max(1, Math.round(ms / 60_000))}m` : `${(ms / 3_600_000).toFixed(1)}h`);
+// A time on the trace: the clock today, the date with it before today.
+const stamp = (ms, now) => (new Date(ms).toDateString() === new Date(now).toDateString()
+  ? clock(ms) : `${new Date(ms).toLocaleDateString([], { day: 'numeric', month: 'short' })}, ${clock(ms)}`);
+const dur = (ms) => (ms < 3_600_000 ? `${Math.max(1, Math.round(ms / 60_000))}m`
+  : ms < 86_400_000 ? `${Math.floor(ms / 3_600_000)}h ${Math.round((ms % 3_600_000) / 60_000)}m`
+  : `${Math.round(ms / 86_400_000)}d`);
 const LEGEND = [['o-run', 'Working'], ['o-done', 'Done'], ['o-failed', 'Failed'], ['o-asked', 'Waiting on you'], ['o-letgo', 'Let go']];
 
 function bar(b, row, m) {
@@ -302,6 +307,81 @@ ${g.rows.map((r) => `<div class="lane"><a class="who" href="#/t/${encodeURICompo
 <div class="axis"><div class="ticks">${marks}</div></div>
 <div class="lanes"><div class="grid">${grid}<div class="now" data-x="${tl.now.toFixed(3)}"><span>now</span></div></div>${groups}${none}</div>
 ${later}
+</div>`;
+}
+
+// ---- The task page (27.7) and its Discussion (27.9) ----
+
+const STATE_WORDS = {
+  waiting: 'Waiting on tasks', ready: 'Waiting', claimed: 'In progress', blocked: 'Needs your answer',
+  completed: 'Done', failed: 'Failed', canceled: 'Canceled',
+};
+const LINE_MARK = {
+  TaskCreated: 'ready', TaskClaimed: 'claimed', TaskCompleted: 'completed', TaskFailed: 'failed',
+  TaskCanceled: 'canceled', TaskReopened: 'ready', TaskReplaced: 'canceled',
+};
+const when = (ms, now) => (ms ? `<span title="${h(new Date(ms).toLocaleString())}">${h(ago(ms, now))}</span>` : '<span class="muted">–</span>');
+const taskRef = (d) => `<a class="dep" href="#/t/${encodeURIComponent(d.id)}">${icon(d.state)}<span>${h(d.title || d.id)}</span></a>`;
+
+function trace(m, p) {
+  const rows = p.discussion.map((x) => {
+    const t = `<span class="when">${h(stamp(x.at, m.now))}</span>`;
+    if (x.kind === 'line') {
+      const who = x.who ? `<b>${h(x.who)}</b> ` : '';
+      return `<li class="tr-line"><span class="tr-dot${x.mark && LINE_MARK[x.mark] ? ` s-${LINE_MARK[x.mark]}` : ''}"></span><span class="tr-text">${who}${h(x.text)}</span>${t}</li>`;
+    }
+    const cls = x.open ? ' open' : x.hot ? ' hot' : '';
+    const tag = x.open ? '<span class="tag-ask">asks you</span>' : x.ask ? '<span class="muted">asked</span>' : '';
+    return `<li class="tr-msg${cls}"${x.open ? ' id="the-ask"' : ''}><span class="tr-dot"></span><div class="bubble">
+  <div class="b-head">${avatar(x.who)}<b>${h(x.who)}</b>${tag}${t}</div>
+  <div class="b-text">${h(x.text)}</div></div></li>`;
+  }).join('');
+  const c = p.composer;
+  const pills = c.options.map((o) => `<button class="pill" disabled>${h(o)}</button>`).join('');
+  return `<ol class="trace">${rows}</ol>
+<div class="composer" id="composer">
+  <textarea rows="2" placeholder="${h(c.placeholder)}" disabled aria-label="${h(c.placeholder)}"></textarea>
+  <div class="c-foot">${pills ? `<span class="c-opts">${pills}</span>` : ''}<span class="grow"></span><span class="muted">Read-only for now</span><button class="btn ink" disabled>Send</button></div>
+</div>`;
+}
+
+function taskView(m) {
+  const p = m.taskPage;
+  if (!p) return '<div class="tp-missing"><h1>Task not found</h1><p class="muted">This board has no task with that id.</p></div>';
+  const d = p.details;
+  const banner = p.need
+    ? `<button class="tp-banner" type="button" data-act="to-composer">${icon('blocked')}<span><b>${h(p.need.who)}</b> is waiting on your answer · ${h(dur(m.now - p.need.since))}</span><span class="grow"></span><span class="link">Reply</span></button>`
+    : '';
+  const long = p.brief.split('\n').length > 3 || p.brief.length > 320;
+  const brief = `<section class="tp-sec"><h3>Brief</h3><div class="brief${long && !m.ui.fullBrief ? ' clamp' : ''}">${h(p.brief)}</div>${long ? `<button class="link" data-act="brief">${m.ui.fullBrief ? 'Show less' : 'Show full brief'}</button>` : ''}</section>`;
+  const deps = (xs) => (xs.length ? xs.map(taskRef).join('') : '<span class="muted">–</span>');
+  const facts = kv([
+    ['State', `${icon(p.state)} ${h(STATE_WORDS[p.state] || p.state)}`],
+    ['Worker', d.worker ? `${avatar(d.worker)} ${h(d.worker)}` : '<span class="muted">Nobody yet</span>'],
+    ['Model', d.model ? h(d.model) : '<span class="muted">–</span>'],
+    ['Channel', `<a href="${m.href({ place: 'channel', project: m.scope.project, channel: p.channel })}">${h(p.channel)}</a>`],
+    ['Feature', p.feature ? `<span class="chip">${h(p.feature)}</span>` : '<span class="muted">–</span>'],
+    ['Depends on', deps(d.depends_on)],
+    ['Needed by', deps(d.needed_by)],
+    d.retry_of && ['Retry of', taskRef({ id: d.retry_of, state: m.task(d.retry_of)?.state || 'canceled', title: m.task(d.retry_of)?.title })],
+    d.retried_as && ['Retried as', taskRef({ id: d.retried_as, state: m.task(d.retried_as)?.state || 'ready', title: m.task(d.retried_as)?.title })],
+    ['Posted', when(d.posted, m.now)],
+    ['Started', when(d.started, m.now)],
+    ['Finished', when(d.finished, m.now)],
+    ['Cost', money(d.cost)],
+    d.labels.length && ['Labels', d.labels.map((l) => `<span class="chip">${h(l)}</span>`).join(' ')],
+  ]);
+  const acts = [p.can.retry && 'Retry', p.can.cancel && 'Cancel'].filter(Boolean)
+    .map((a) => `<button class="btn" disabled title="Arrives with writing from the page">${a}</button>`).join('');
+  return `<div class="tp">
+<div class="tp-main">
+  <div class="tp-id">${idChip(p.id, p.short)}${p.feature ? `<span class="sep">›</span><span>${h(p.feature)}</span>` : ''}</div>
+  <h1 class="tp-title">${h(p.title)}</h1>
+  ${banner}
+  ${brief}
+  <section class="tp-sec"><h3>Discussion</h3>${trace(m, p)}</section>
+</div>
+<aside class="tp-side"><h3>Details</h3>${facts}${acts ? `<div class="tp-acts">${acts}</div>` : ''}</aside>
 </div>`;
 }
 
@@ -351,44 +431,10 @@ function kv(rows) {
   return `<dl class="kv">${rows.filter(Boolean).map(([k, v]) => `<dt>${h(k)}</dt><dd>${v}</dd>`).join('')}</dl>`;
 }
 
-function taskLink(m, id) {
-  const t = m.task(id);
-  if (!t) return `<span class="mono">${h(m.short(id))}</span>`;
-  return `<a class="row" href="#/t/${encodeURIComponent(id)}">${icon(t.state)}<span class="mono muted">${h(m.short(id))}</span>${h(t.title)}</a>`;
-}
 
 function panel(m) {
   const p = m.ui.panel;
   const head = (label) => `<div class="p-head">${label}<button class="x" data-act="close" aria-label="Close">${line('x')}</button></div>`;
-  if (p.kind === 'task') {
-    const t = m.task(p.id);
-    if (!t) return head('Task') + '<p class="muted">Not on this board.</p>';
-    const c = m.card(t);
-    const w = c.worker ? m.workers.get(c.worker) : null;
-    const waitsFor = t.depends_on.map((d) => m.head(d)?.id).filter(Boolean);
-    const waitedBy = m.dependents(t.id);
-    const hist = [...t.history].reverse().slice(0, 50)
-      .map((e) => `<div><span class="pos">#${e.position}</span><span>${h(e.type)}</span><span class="when">${h((e.actor || '').split(' via ')[0])} · ${ago(e.at, m.now)}</span></div>`)
-      .join('');
-    return `${head(idChip(t.id, t.id))}
-<h2>${h(t.title || '(untitled)')}</h2>
-${kv([
-      ['State', `${icon(t.state)} ${h(t.state)}`],
-      ['Channel', h(t.channel)],
-      ['Worker', c.worker ? `${h(c.worker)}${w?.pool ? ` · ${h(w.pool)}` : ' · pool unknown'}${w?.model ? ` · ${h(w.model)}` : ''}` : '<span class="muted">nobody</span>'],
-      ['Attempts', String(t.attempts)],
-      ['Cost', money(t.cost)],
-      ['Created', `${h(t.owner)} · ${ago(t.created_at, m.now)}`],
-      t.replaces && ['Retry of', taskLink(m, t.replaces)],
-      t.replaced_by && ['Retried as', taskLink(m, t.replaced_by)],
-    ])}
-${t.question && t.state === 'blocked' ? `<h3>Question</h3><div class="reason">${h(t.question)}</div>` : ''}
-${t.reason ? `<h3>Reason</h3><div class="reason">${h(t.reason)}</div>` : ''}
-${waitsFor.length ? `<h3>Waits for</h3><div class="list">${waitsFor.map((id) => taskLink(m, id)).join('')}</div>` : ''}
-${waitedBy.length ? `<h3>Waited on by</h3><div class="list">${waitedBy.map((id) => taskLink(m, id)).join('')}</div>` : ''}
-${t.notes.length ? `<h3>Notes</h3><div class="hist">${t.notes.map((n) => `<div><b>${h(n.by)}</b><span>${h(n.text)}</span></div>`).join('')}</div>` : ''}
-<h3>History</h3><div class="hist">${hist}</div>`;
-  }
   if (p.kind === 'workers') {
     const busy = m.busy;
     const rows = [...m.workers.values()].sort((a, b) => a.profile.localeCompare(b.profile))
@@ -406,6 +452,7 @@ function rects(root) {
   for (const el of root.querySelectorAll('.card[data-id]')) out.set(el.dataset.id, el.getBoundingClientRect());
   return out;
 }
+let lastPlace = '';
 const still = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 export function render(m) {
@@ -428,12 +475,16 @@ export function render(m) {
   const before = still() || m.view !== 'board' ? null : rects(board);
   const v = m.view || 'board';
   for (const k of ['overview', 'feed', 'list', 'timeline']) board.classList.toggle(`as-${k}`, v === k);
-  const html = v === 'overview' ? overviewView(m)
+  board.classList.toggle('as-task', m.place.place === 'task');
+  const html = m.place.place === 'task' ? taskView(m)
+    : v === 'overview' ? overviewView(m)
     : channelHead(m) + `<div class="ch-body">${v === 'feed' ? feedView(m)
       : v === 'list' ? listView(m)
       : v === 'timeline' ? timelineView(m)
       : `<div class="cols">${m.columns.map(column).join('')}</div>`}</div>`;
   const changed = set('board', html);
+  const at = JSON.stringify(m.place);
+  if (at !== lastPlace) { board.scrollTop = 0; lastPlace = at; } // a new place starts at its top
   if (changed) place(board);
   if (changed && before) {
     for (const el of board.querySelectorAll('.card[data-id]')) {
@@ -506,6 +557,10 @@ export function bind(dispatch) {
     const el = ev.target.closest('[data-act]');
     if (!el || el.tagName === 'SELECT') return;
     if (el.dataset.act === 'copy') { copy(el); return; } // only the clipboard changes
+    if (el.dataset.act === 'to-composer') { // only the scroll position changes
+      $('composer')?.scrollIntoView({ behavior: still() ? 'auto' : 'smooth', block: 'center' });
+      return;
+    }
     const { act, id, page, pool, state, project } = el.dataset;
     dispatch({ type: act, id, page, pool, state, project });
   });
