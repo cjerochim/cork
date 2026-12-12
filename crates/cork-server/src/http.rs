@@ -197,19 +197,19 @@ async fn guard<S: Store>(State(app): State<AppState<S>>, mut req: Request, next:
     };
     let (person, profile) = match session {
         Some(id) => {
-            if !matches!(*req.method(), Method::GET | Method::HEAD) {
-                return err(ErrorCode::Forbidden, "a read session can only read").into_response();
+            let Some(s) = app.sessions.check(id, &app.auth.epoch()) else {
+                return err(
+                    ErrorCode::Unauthorized,
+                    "the session has ended: run `cork board open` again",
+                )
+                .into_response();
+            };
+            if !matches!(*req.method(), Method::GET | Method::HEAD)
+                && let Err(why) = page_write(&s, req.method(), path, headers)
+            {
+                return err(ErrorCode::Forbidden, why).into_response();
             }
-            match app.sessions.check(id, &app.auth.epoch()) {
-                Some(p) => (p, None),
-                None => {
-                    return err(
-                        ErrorCode::Unauthorized,
-                        "the session has ended: run `cork board open` again",
-                    )
-                    .into_response();
-                }
-            }
+            (s.person, None)
         }
         None => match app.auth.authenticate(headers) {
             Ok(p) => (
@@ -228,6 +228,44 @@ async fn guard<S: Store>(State(app): State<AppState<S>>, mut req: Request, next:
     };
     req.extensions_mut().insert(Caller { actor });
     next.run(req).await
+}
+
+/// May a session from the page make this write (27.10)? Only an operate
+/// session, only from script on the page (`X-Cork-UI: 1` and an allowed
+/// `Origin`, which a cross-site form can't send), and only these calls:
+/// a reply in a thread, and unblock, reopen or cancel on a task.
+fn page_write(
+    s: &crate::ui::Session,
+    method: &Method,
+    path: &str,
+    headers: &HeaderMap,
+) -> Result<(), &'static str> {
+    if !s.operate {
+        return Err("a read session can only read: run `cork board open` without --read-only");
+    }
+    if headers.get(HEADER_UI).and_then(|v| v.to_str().ok()) != Some("1") {
+        return Err("missing the X-Cork-UI header");
+    }
+    if headers.get(header::ORIGIN).is_none() {
+        return Err("a write from the page needs an Origin header");
+    }
+    let allowed = method == Method::POST
+        && match path
+            .strip_prefix("/v1")
+            .unwrap_or(path)
+            .trim_start_matches('/')
+            .split('/')
+            .collect::<Vec<_>>()
+            .as_slice()
+        {
+            ["threads", id, "replies"] => !id.is_empty(),
+            ["tasks", id, op] => !id.is_empty() && matches!(*op, "unblock" | "reopen" | "cancel"),
+            _ => false,
+        };
+    if !allowed {
+        return Err("the page may only answer, note, retry and cancel");
+    }
+    Ok(())
 }
 
 /// The idempotency key and request hash for a `POST` (7.5).
@@ -779,18 +817,19 @@ async fn create_session<S: Store>(
     b: Bytes,
 ) -> ApiResult<Json<SessionCode>> {
     let req: SessionReq = body(&b)?;
-    match req.scope.as_deref() {
-        None | Some("read") => {}
+    let operate = match req.scope.as_deref() {
+        None | Some("read") => false,
+        Some("operate") => true,
         Some(s) => {
             return Err(err(
                 ErrorCode::InvalidInput,
-                format!("scope `{s}` is not offered: only `read`"),
+                format!("scope `{s}` is not offered: `read` or `operate`"),
             ));
         }
-    }
+    };
     let code = app
         .sessions
-        .issue(&c.actor.person, &app.auth.epoch())
+        .issue(&c.actor.person, &app.auth.epoch(), operate)
         .map_err(|e| err(ErrorCode::Internal, e.to_string()))?;
     Ok(Json(SessionCode {
         code,
@@ -809,7 +848,7 @@ async fn redeem<S: Store>(
         return Err(err(ErrorCode::Forbidden, "missing the X-Cork-UI header"));
     }
     let req: RedeemReq = body(&b)?;
-    let (id, person) = app
+    let (id, session) = app
         .sessions
         .redeem(req.code.trim(), &app.auth.epoch())
         .ok_or_else(|| {
@@ -819,8 +858,8 @@ async fn redeem<S: Store>(
             )
         })?;
     let mut r = Json(SessionOut {
-        person,
-        scope: "read".into(),
+        person: session.person,
+        scope: if session.operate { "operate" } else { "read" }.into(),
         expires_in_ms: crate::ui::SESSION_TTL.as_millis() as u64,
     })
     .into_response();

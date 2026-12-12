@@ -1,5 +1,6 @@
 // Wires the page together (HANDOFF 20, 27): sign in, replay the log, follow
-// the stream, and redraw from state and the address. The page only reads.
+// the stream, and redraw from state and the address. With an operate
+// session it also answers, notes, retries and cancels (27.10); nothing else.
 
 import { empty, apply, short } from './state.js';
 import { columns, list, quick, LIST_FIELDS, timeline, SPANS, card, startOfDay, projectOf } from './columns.js';
@@ -29,7 +30,16 @@ let ui = {
   sort: remembered('cork.sort'), // a LIST_FIELDS key; null is the default
   showAll: false, // Features in flight: every feature, not the first six
   featureChannel: null, // Features in flight: one channel only
+  draft: '', // the composer's text on a task page
+  sending: false, // a write is on its way
+  writeError: null, // why the last write failed, in words
+  confirmCancel: false, // Cancel asks once more before it cancels
 };
+// The session's scope from the sign-in: 'operate' may write (27.10).
+const tab = (() => {
+  try { return window.sessionStorage; } catch { return null; }
+})();
+let scopeName = (() => { try { return tab?.getItem('cork.scope') || 'read'; } catch { return 'read'; } })();
 let who = null;
 let stats = null;
 let live = false;
@@ -61,6 +71,55 @@ async function signIn() {
     body: JSON.stringify({ code: m[1] }),
   });
   if (!r.ok) throw new Gone('code');
+  const out = await r.json().catch(() => ({}));
+  scopeName = out.scope === 'operate' ? 'operate' : 'read';
+  try { tab?.setItem('cork.scope', scopeName); } catch { /* private mode */ }
+}
+
+// A write from the page (27.10): the cookie, `X-Cork-UI` and an
+// idempotency key, so a double click is one action.
+let keys = 0;
+async function write(path, body, key) {
+  const r = await fetch(API + path, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'content-type': 'application/json', 'x-cork-ui': '1', 'idempotency-key': key },
+    body: JSON.stringify(body),
+  });
+  if (r.status === 401) throw new Gone('session');
+  const out = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(out?.error?.message || `HTTP ${r.status}`);
+  return out;
+}
+
+// Send the composer, or retry or cancel the task on the page. The stream
+// brings the result back, so the page draws it like anything else.
+async function act(kind) {
+  const t = ui.place.place === 'task' ? s.tasks.get(ui.place.id) : null;
+  if (!t || ui.sending || scopeName !== 'operate') return;
+  const key = `page-${kind}-${t.id}-${Date.now().toString(36)}-${(keys++).toString(36)}`;
+  const text = ui.draft.trim();
+  const id = encodeURIComponent(t.id);
+  let steps;
+  if (kind === 'send') {
+    if (!text) return;
+    steps = [[`/threads/${id}/replies`, { text }]];
+    if (t.state === 'blocked') steps.push([`/tasks/${id}/unblock`, { note: text }]);
+  } else if (kind === 'retry') {
+    steps = [[`/tasks/${id}/reopen`, {}]];
+  } else if (kind === 'cancel') {
+    steps = [[`/tasks/${id}/cancel`, { reason: 'Canceled from the board' }]];
+  } else return;
+  ui = { ...ui, sending: true, writeError: null, confirmCancel: false };
+  draw();
+  try {
+    for (const [i, [path, body]] of steps.entries()) await write(path, body, `${key}-${i}`);
+    ui = { ...ui, sending: false, draft: kind === 'send' ? '' : ui.draft };
+  } catch (err) {
+    if (err instanceof Gone) { signedOut('Session ended'); return; }
+    ui = { ...ui, sending: false, writeError: String(err.message || err) };
+  }
+  draw();
 }
 
 // Replay the whole log in pages, then follow the stream from its head.
@@ -167,6 +226,7 @@ function model() {
     channelHead: v && v !== 'overview' ? channelHead(here, t) : null,
     quick: v && v !== 'overview' ? quick(s, view) : [],
     taskPage: p === 'task' ? taskPage(s, ui.place.id, t) : null,
+    canWrite: scopeName === 'operate', me: who?.person || null,
     workersPage: p === 'workers' ? workersPage(s, ui.place.project || null, t) : null,
     find: ui.find ? findModel(t) : null,
     tree: tree(s), needsYou: needsYou(s), workersBusy: workersBusy(s), crumbs: crumbs(s, ui.place),
@@ -202,7 +262,8 @@ function dispatch(a) {
       const next = parse(location.hash);
       // A new place starts unfiltered; opening a task keeps the pills of its channel.
       const keep = next.place === 'task' || ui.place.place === 'task';
-      ui = { ...ui, place: next, find: null, showAll: false, featureChannel: null, fullBrief: false, quick: keep ? ui.quick : null };
+      ui = { ...ui, place: next, find: null, showAll: false, featureChannel: null, fullBrief: false,
+        draft: next.place === 'task' && next.id === ui.place.id ? ui.draft : '', writeError: null, confirmCancel: false, quick: keep ? ui.quick : null };
       break;
     }
     case 'quick': ui = { ...ui, quick: a.page || null }; break;
@@ -223,6 +284,14 @@ function dispatch(a) {
       location.hash = href({ place: 'task', id: r.id });
       break;
     }
+    case 'draft': ui = { ...ui, draft: a.value || '' }; return; // typing needs no redraw
+    case 'option': ui = { ...ui, draft: a.page || '' }; break;
+    case 'send': act('send'); return;
+    case 'retry': act('retry'); return;
+    case 'cancel':
+      if (!ui.confirmCancel) { ui = { ...ui, confirmCancel: true }; break; }
+      act('cancel');
+      return;
     case 'brief': ui = { ...ui, fullBrief: !ui.fullBrief }; break;
     case 'show-all': ui = { ...ui, showAll: !ui.showAll }; break;
     case 'feature-channel': ui = { ...ui, featureChannel: a.value }; break;

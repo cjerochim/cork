@@ -91,3 +91,22 @@ test('the composer answers, notes or comments by state', () => {
   assert.equal(p.can.retry, true);
   assert.deepEqual(p.discussion.at(-1), { kind: 'msg', position: p.discussion.at(-1).position, at: 800, who: 'chris', text: 'boom', hot: true });
 });
+
+test('a question offers its options; an answer from the page shows once', () => {
+  pos = 0;
+  const s = fold([
+    msg('A', 'A', 'Pick a port', 100),
+    ev('TaskCreated', 'A', { channel: 'shop/work', owner: 'chris' }, 100),
+    ev('TaskClaimed', 'A', { claim_id: 'k1', holder: holder('opus-1'), expires_at: 1e9, attempt: 1 }, 200),
+    ev('TaskBlocked', 'A', { claim_id: 'k1', question: 'Which port?', options: ['8080', '9090'] }, 300),
+  ]);
+  assert.deepEqual(taskPage(s, 'A', 1000).composer.options, ['8080', '9090']);
+  // The page sends a reply, then the unblock with the same words.
+  fold([msg('A', 'r1', '8080', 400, 'chris'), ev('TaskUnblocked', 'A', { note: '8080' }, 401)], s);
+  const p = taskPage(s, 'A', 1000);
+  assert.deepEqual(p.composer.options, [], 'options end with the question');
+  assert.deepEqual(p.discussion.slice(-2).map((x) => [x.kind, x.who, x.text]), [
+    ['msg', 'chris', '8080'],
+    ['line', 'chris', 'answered'],
+  ]);
+});

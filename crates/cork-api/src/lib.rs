@@ -425,6 +425,9 @@ pub struct SettleReq {
     pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question: Option<String>,
+    /// Suggested answers to `question` (block only, 27.10).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }
@@ -452,7 +455,8 @@ pub const SESSION_COOKIE: &str = "cork_session";
 /// `POST /v1/sessions`: ask for a one-time sign-in code for the web page.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct SessionReq {
-    /// Only `read` in this version.
+    /// `read` (the default) or `operate`: an operate session may also
+    /// answer, note, retry and cancel from the page (27.10).
     #[serde(default)]
     pub scope: Option<String>,
 }

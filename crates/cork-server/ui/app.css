@@ -476,9 +476,17 @@ a.sq:hover { outline: 2px solid var(--q2); outline-offset: 1px; }
 .tag-ask { color: var(--red); font-weight: 500; }
 .composer { margin: 12px 0 0 32px; border: 1px solid var(--line); border-radius: var(--r-card); padding: 10px 12px; }
 .composer textarea { width: 100%; border: 0; resize: vertical; background: none; font: inherit; color: var(--ink); outline: none; }
-.composer textarea:disabled { cursor: not-allowed; }
+.composer textarea:disabled { cursor: not-allowed; color: var(--soft); }
 .c-foot { display: flex; align-items: center; gap: 10px; font-size: 12px; }
-.c-opts { display: flex; gap: 6px; flex-wrap: wrap; }
+.c-opts { display: flex; gap: 6px; flex-wrap: wrap; margin: 4px 0 8px; }
+.c-opts .pill.on { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.composer.asks { border-color: color-mix(in srgb, var(--red) 45%, var(--line)); }
+.composer:focus-within { border-color: var(--q2); }
+.c-err { color: var(--red); }
+.btn.danger { border-color: var(--red); color: var(--red); }
+.btn:not(:disabled):hover { background: var(--hover); }
+.btn.ink:not(:disabled):hover { background: var(--accent); opacity: .9; }
+.tr-msg.you .bubble { background: var(--fill); border-color: transparent; }
 
 /* Find (27.14): a modal over any page, a tint and no blur */
 .find-back { position: fixed; inset: 0; z-index: 10; background: rgba(16, 16, 20, .55); display: flex; justify-content: center; align-items: flex-start; padding: 12vh 16px 16px; }

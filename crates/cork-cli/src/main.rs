@@ -187,11 +187,15 @@ enum BoardCmd {
         #[arg(long, default_value_t = 0)]
         after: u64,
     },
-    /// Open the live board in your browser, signed in for reading (20).
+    /// Open the live board in your browser, signed in as you (20, 27.10):
+    /// it can answer questions, send notes, retry and cancel.
     Open {
         /// Print the sign-in link instead of opening a browser.
         #[arg(long)]
         no_open: bool,
+        /// Sign in for reading only: the page can't change anything.
+        #[arg(long)]
+        read_only: bool,
     },
     /// Manage the board's token.
     Token {
@@ -464,6 +468,9 @@ enum TaskCmd {
     Block {
         id: String,
         question: String,
+        /// A suggested answer, shown as a pill on the board. Repeat it for more.
+        #[arg(long = "option", value_name = "ANSWER")]
+        options: Vec<String>,
     },
     Unblock {
         id: String,
@@ -1258,11 +1265,12 @@ async fn main_inner(cli: Cli) -> Result<i32, ClientError> {
             return workers::matches(&l, Some(&client), Some(&id), &[], None, json).await;
         }
         Cmd::Board {
-            cmd: BoardCmd::Open { no_open },
+            cmd: BoardCmd::Open { no_open, read_only },
         } => {
+            let scope = if read_only { "read" } else { "operate" };
             let c: cork_api::SessionCode = serde_json::from_value(
                 client
-                    .post("/sessions", &serde_json::json!({"scope": "read"}), None)
+                    .post("/sessions", &serde_json::json!({ "scope": scope }), None)
                     .await?,
             )
             .map_err(internal)?;
@@ -1756,9 +1764,14 @@ async fn tasks(
             )
             .await;
         }
-        TaskCmd::Block { id, question } => {
+        TaskCmd::Block {
+            id,
+            question,
+            options,
+        } => {
             let req = SettleReq {
                 question: Some(question),
+                options,
                 ..Default::default()
             };
             return settle(&home, &client, &id, "block", req, claim_flag, key, json).await;

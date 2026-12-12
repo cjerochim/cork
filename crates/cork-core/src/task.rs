@@ -21,6 +21,9 @@ pub const MAX_LEASE_MS: i64 = 60 * 60 * 1000;
 pub const DEFAULT_MAX_ATTEMPTS: u32 = 3;
 pub const MAX_MAX_ATTEMPTS: u32 = 100;
 pub const MAX_RESULT: usize = 64 * 1024;
+/// Suggested answers on a question (27.10): how many, and how long each.
+pub const MAX_OPTIONS: usize = 8;
+pub const MAX_OPTION_LEN: usize = 200;
 /// The `reason` on the `LeaseRenewed` the daemon writes at start (HANDOFF 6.4).
 pub const RESTART_GRACE_REASON: &str = "daemon_restart";
 
@@ -172,6 +175,9 @@ pub enum TaskEvent {
     TaskBlocked {
         claim_id: String,
         question: String,
+        /// Suggested answers, shown as pills on the board (27.10). Additive (7.6).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        options: Vec<String>,
     },
     TaskUnblocked {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -309,6 +315,9 @@ pub struct Task {
     pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question: Option<String>,
+    /// The suggested answers to `question`, if it offered any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_settle: Option<LastSettle>,
     /// Stream version: the number of events folded in.
@@ -438,6 +447,7 @@ impl Task {
                 completed_by: None,
                 reason: None,
                 question: None,
+                options: vec![],
                 last_settle: None,
                 version: 1,
                 created_at: at,
@@ -517,10 +527,15 @@ impl Task {
                 self.state = TaskState::Failed;
                 self.reason = Some(reason.clone());
             }
-            TaskEvent::TaskBlocked { claim_id, question } => {
+            TaskEvent::TaskBlocked {
+                claim_id,
+                question,
+                options,
+            } => {
                 self.settled(claim_id, SettleOp::Block, at);
                 self.state = TaskState::Blocked;
                 self.question = Some(question.clone());
+                self.options = options.clone();
             }
             TaskEvent::TaskUnblocked { .. } => {
                 self.state = TaskState::Ready;
@@ -552,6 +567,7 @@ impl Task {
                 self.completed_by = None;
                 self.reason = None;
                 self.question = None;
+                self.options = vec![];
                 self.last_settle = None;
             }
         }
@@ -791,7 +807,13 @@ impl Task {
         })
     }
 
-    pub fn block(&self, now: Millis, claim_id: &str, question: String) -> Result<Decision> {
+    pub fn block(
+        &self,
+        now: Millis,
+        claim_id: &str,
+        question: String,
+        options: Vec<String>,
+    ) -> Result<Decision> {
         self.decide(now, |t| {
             if t.check_settle(now, claim_id, Some(SettleOp::Block))? {
                 return Ok(Decision::replay());
@@ -804,9 +826,23 @@ impl Task {
                     "question is over {MAX_RESULT} bytes"
                 )));
             }
+            if options.len() > MAX_OPTIONS {
+                return Err(BoardError::invalid(format!(
+                    "at most {MAX_OPTIONS} options"
+                )));
+            }
+            if let Some(o) = options
+                .iter()
+                .find(|o| o.trim().is_empty() || o.len() > MAX_OPTION_LEN)
+            {
+                return Err(BoardError::invalid(format!(
+                    "option `{o}` must be 1-{MAX_OPTION_LEN} bytes"
+                )));
+            }
             Ok(Decision::of(vec![TaskEvent::TaskBlocked {
                 claim_id: claim_id.to_string(),
                 question,
+                options,
             }]))
         })
     }
@@ -1104,7 +1140,7 @@ mod tests {
             let d = match op {
                 "complete" => t.complete(T0, "c1", None),
                 "fail" => t.fail(T0, "c1", "nope".into()),
-                _ => t.block(T0, "c1", "which db?".into()),
+                _ => t.block(T0, "c1", "which db?".into(), vec![]),
             };
             run(&mut t, T0, d).unwrap();
             assert_eq!(t.state, want);
@@ -1160,7 +1196,10 @@ mod tests {
         assert_eq!(code(t.complete(after, "c1", None)), ErrorCode::ClaimLost);
         assert_eq!(code(t.renew(after, "c1")), ErrorCode::ClaimLost);
         assert_eq!(code(t.fail(after, "c1", "x".into())), ErrorCode::ClaimLost);
-        assert_eq!(code(t.block(after, "c1", "q".into())), ErrorCode::ClaimLost);
+        assert_eq!(
+            code(t.block(after, "c1", "q".into(), vec![])),
+            ErrorCode::ClaimLost
+        );
         assert_eq!(code(t.release(after, "c1")), ErrorCode::ClaimLost);
         // Reclaimed by w2 and completed: w1 is still lost.
         let d = t.claim(after, &worker("w2"), "c2".into(), None);
@@ -1195,7 +1234,7 @@ mod tests {
                 SettleOp::Complete => t.complete(T0, "c1", Some("r".into())),
                 SettleOp::Fail => t.fail(T0, "c1", "boom".into()),
                 SettleOp::Release => t.release(T0, "c1"),
-                SettleOp::Block => t.block(T0, "c1", "q?".into()),
+                SettleOp::Block => t.block(T0, "c1", "q?".into(), vec![]),
             };
             let d = settle(&t, op);
             run(&mut t, T0, d).unwrap();
@@ -1270,7 +1309,10 @@ mod tests {
     fn fail_and_block_need_text() {
         let t = claimed(3);
         assert_eq!(code(t.fail(T0, "c1", " ".into())), ErrorCode::InvalidInput);
-        assert_eq!(code(t.block(T0, "c1", "".into())), ErrorCode::InvalidInput);
+        assert_eq!(
+            code(t.block(T0, "c1", "".into(), vec![])),
+            ErrorCode::InvalidInput
+        );
         assert_eq!(
             code(t.complete(T0, "c1", Some("x".repeat(MAX_RESULT + 1)))),
             ErrorCode::InvalidInput
@@ -1344,10 +1386,20 @@ mod tests {
     #[test]
     fn block_and_unblock() {
         let mut t = claimed(3);
-        let d = t.block(T0, "c1", "which db?".into());
+        assert_eq!(
+            code(t.block(T0, "c1", "which db?".into(), vec![" ".into()])),
+            ErrorCode::InvalidInput
+        );
+        let d = t.block(
+            T0,
+            "c1",
+            "which db?".into(),
+            vec!["postgres".into(), "sqlite".into()],
+        );
         run(&mut t, T0, d).unwrap();
         assert_eq!(t.state, TaskState::Blocked);
         assert_eq!(t.question.as_deref(), Some("which db?"));
+        assert_eq!(t.options, vec!["postgres", "sqlite"]);
         assert_eq!(
             code(t.unblock(T0, &stranger(), None)),
             ErrorCode::TaskNotOwned
