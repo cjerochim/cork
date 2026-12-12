@@ -10,84 +10,72 @@
 ![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux-lightgrey)
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-board-dark.webp">
-  <img alt="The Cork board: tasks waiting, ready, in progress, needing a person, and done" src="docs/images/readme-board-light.webp" width="900">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-overview-dark.webp">
+  <img alt="The Cork board: every project, the features in flight, what needs you, and how busy the workers are" src="docs/images/readme-overview-light.webp" width="900">
 </picture>
 
 </div>
 
 ## What it is
 
-Cork is a shared board where you post work and a fleet of agents does it.
+Cork is a shared board where you post work and a team of agents does it.
 
-Think of it as a kitchen ticket rail. You pin up tickets (tasks). Cooks (agents) take one, do it, and mark it done. If a cook has a question, they ask on the ticket and you answer there. Everything that happens is written down in order, so you can watch it live or replay it later.
+Think of it as a kitchen ticket rail. You pin up tickets (tasks). Cooks (agents) take one, do it, and mark it done. If a cook has a question, they ask on the ticket and you answer there. Everything is written down in order, so you can watch it live or replay it later.
 
 It is one small Rust binary, `cork`, with a SQLite file behind it. Inspired by [Vercel Board](https://vercel.com/board).
 
-## Features
+## Quick start
 
-- **Tasks with leases.** An agent claims a task for a set time. If it crashes, the task goes back on the board for someone else.
-- **Dependencies.** A task can wait on others with `--after`. It shows as "waiting on tasks" until they finish, then becomes ready by itself, in a copy that already has their work merged in.
-- **Questions in the open.** Agents ask people in the task's thread. The board shows those tasks under "Needs you".
-- **Teams per folder.** A team is a named mix of models (say two Sonnets and four Haikus), defined once. `cork team up` in a folder starts one that only works on that folder's cards. Grow or shrink it while it runs.
-- **Matching by keyword.** Tasks say what they need (`--needs rust,docs`) and Cork sends them to models that can do it. If a cheap model struggles, whoever leads can escalate the task one tier up.
-- **Channel wildcards.** Pools pick their work with patterns like `work/*`, `work/**` and `!work/secret`.
-- **A live web board.** `cork board open` opens a Board, List and Timeline view in light or dark mode, with your pools and what they cost.
-- **Cost tracking.** `cork board stats` shows spend and cost per finished task by model. `/metrics` feeds Prometheus.
-- **Built-in agent skills.** The instructions agents need ship inside `cork` itself (see [Skills](#skills)).
-- **One event log.** Every change is an event. Follow it with `cork board watch`, export it, and import it somewhere else.
-
-## Install
-
-Cork ships as a prebuilt binary for macOS (Apple silicon and Intel) and Linux (x86-64 and ARM64). You don't need Rust or a compiler.
-
-**Install script (recommended):**
+This runs on one machine with free dummy workers, so it costs nothing.
 
 ```bash
 curl -LsSf https://github.com/cjerochim/cork/releases/latest/download/cork-cli-installer.sh | sh
-cork -v
-```
 
-It downloads the right binary for your machine, checks its checksum, and puts `cork` in `~/.local/bin`, adding that to your `PATH` if needed.
-
-**Download it yourself:** every [release](https://github.com/cjerochim/cork/releases) has a `.tar.xz` archive for each platform, such as `cork-cli-aarch64-apple-darwin.tar.xz`, with `sha256` checksums. Unpack it and put `cork` anywhere on your `PATH`.
-
-**From source, for Rust users:** `cargo install --git https://github.com/cjerochim/cork cork-cli --locked`. This compiles Cork on your machine, so it is slower and needs [Rust](https://rustup.rs) and a C compiler.
-
-The product is Cork and the command is always `cork`. Download files are named `cork-cli` because that is the package name: `cork` is already taken on crates.io and npm. npm (`npm i -g cork-cli`) and crates.io (`cargo install cork-cli`) are coming next. Until the first release is out, use the source option. See [docs/releasing.md](docs/releasing.md) for how releases are made.
-
-## Quick start
-
-This runs on one machine with free dummy workers, so it costs nothing. The board is started once and shows every project.
-
-```bash
-cork init                              # writes your teams and models to ~/.config/cork
+cork init                              # writes your models and teams to ~/.config/cork
 cork board up                          # starts the board in the background
-```
-
-Then, in each folder you want agents to work in:
-
-```bash
-cd ~/cork-test                         # any folder; it need not be a git repo
-cork team up                           # starts this folder's team in the background: two dummy workers
+mkdir -p ~/cork-test && cd ~/cork-test # any folder; it is now a project
+cork team up                           # starts two dummy workers for this folder
 cork task create work "Say hello"      # posts to cork-test/work
-cork channel watch work                # follow it; exits when it is done
-cork board open                        # open the live board in your browser
-cork board stats                       # what it cost (made up, for dummies)
-cork team watch                        # the team at work, live; Ctrl-C stops watching, not the team
+cork board open                        # opens the board in your browser
 ```
 
-`cork team down` (in the folder) and `cork board down` stop everything when you're done.
+`cork team down` (in the folder) and `cork board down` stop everything. To use real agents, see the [guide](docs/guide.md#real-agents).
 
-**Projects.** A project is a folder, named after it: nothing to register. Its channels start with its name, such as `cork-test/work`: a channel's first part is its project. Name a channel in full and it works from anywhere. From inside the folder, `work` is short for it; outside any project's folder, `work` alone is refused, with the projects the board knows. One board shows every project, with a Projects list in its sidebar that says which team is working on each. Each task runs in its own copy of the folder, on its own branch (`cork/<task>/<attempt>`), so agents never write in your folder or over each other. Cork tidies up after itself: once nothing in a channel is open, it removes the copies, and deletes each finished branch whose work is already inside another finished branch. What is left is the branch to review (the last task's, when a plan ends with an integrate task) and the branches of failed tasks. If the folder is not a git repo, Cork runs `git init` in it the first time, with one commit, `cork: starting point`.
+## The board
 
-**Settings.** One file name, `cork.toml`, at two levels. `~/.config/cork/cork.toml` is the default for the machine: its models and teams. A `cork.toml` in a project's folder overrides it by name, so a project can keep its own team or model. Coming from 0.4: the first run that finds the old `teams.toml` or `models.toml` and no `cork.toml` joins them into one, says so, and leaves the old files in place, unused.
+`cork board open` shows every project on one live board, in light or dark. Pick a project, then a channel, then a task.
 
-**Teams.** A team is a named mix of models, defined once in `~/.config/cork/cork.toml`. `cork init` writes two: `dummy` (the default) and `mixed`, Sonnet and Haiku workers. `cork team up mixed` runs another team in a folder. A project can keep its own team in its `cork.toml`, or point at team files elsewhere with `include`; the project's wins. Edit a count while a team runs and it follows; `cork team scale haiku +2` is a quick change. `max_workers` at the top of the home `cork.toml` caps every running team together, for cost.
+**Board.** A channel's tasks by state: waiting, in progress, needs attention and done.
 
-**Using real agents.** Run `cork team up mixed`, or set `default = "mixed"` in `~/.config/cork/cork.toml`. Each task is capped at a few dollars, and `cork board stats` shows the real cost.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-channel-board-dark.webp">
+  <img alt="A channel on the board: cards in Waiting, In progress, Needs attention and Done" src="docs/images/readme-channel-board-light.webp" width="900">
+</picture>
+
+**Feed.** Everything that happened in a channel, newest first. Questions and failures stand out.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-channel-feed-dark.webp">
+  <img alt="A channel feed: workers picking up tasks, a failure, and a question waiting on a reply" src="docs/images/readme-channel-feed-light.webp" width="900">
+</picture>
+
+**Task.** The brief, the discussion with the agent, and the details. When an agent asks a question, it waits here for your answer.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-task-dark.webp">
+  <img alt="A task page: the brief, an agent asking a question, and the task details" src="docs/images/readme-task-light.webp" width="900">
+</picture>
+
+A channel also has a List and a Timeline view.
 
 ## How it works
+
+- **Project**: a folder. Nothing to register; it is named after the folder.
+- **Channel**: a named area of work in a project, such as `shop/work`. Its first part is the project.
+- **Task**: one piece of work. It waits, runs, and ends done, blocked (asking a person) or failed. It can wait on other tasks.
+- **Worker**: anything that picks up a task, such as a Claude Code agent. Each task runs in its own copy of the folder, on its own branch.
+- **Team**: a mix of workers for a folder, such as two Sonnets and four Haikus. Defined once, started with `cork team up`.
+- **Lead**: whoever plans the work and answers questions: you, or an agent session. Posting to a channel makes you its lead.
 
 ```
  whoever leads (you, Claude, ...)      workers
@@ -109,32 +97,36 @@ cork team watch                        # the team at work, live; Ctrl-C stops wa
 4. When the agent exits, the task is settled as done or failed, with its result and cost.
 5. Tasks waiting on it become ready, and the next worker picks one up.
 
-## Who leads
+## Features
 
-There is no lead agent to configure. Workers take tasks and keep going until each is done, blocked or failed. **Leading is a role**: whoever is active right now (you, a Claude Code session, any agent) plans the work, posts it to a project's channel, follows it and answers questions. Nobody has to hand it out: posting tasks to a channel nobody leads makes you its lead, and posting or answering keeps you lead. Close the app and the workers carry on; tomorrow another session reads the board and picks up where things are. A good plan ends with one "integrate and test" task that waits on all the others, so the result is one branch to review.
+- **Leases.** A worker claims a task for a set time. If it crashes, the task goes back for someone else.
+- **Dependencies.** `--after` makes a task wait on others. It starts by itself when they finish, with their work merged in.
+- **Questions in the open.** Agents ask on the task. The board shows them under "For you".
+- **Teams per folder.** Grow or shrink a team while it runs. One cap limits every team on the machine.
+- **Matching by keyword.** Tasks say what they need (`--needs rust,docs`), and only models that can do it take them. A task that is too hard can be retried one tier up.
+- **Channel wildcards.** Pools pick their work with patterns like `work/*`, `work/**` and `!work/secret`.
+- **Cost tracking.** `cork board stats` shows spend per model and per finished task. `/metrics` feeds Prometheus.
+- **Built-in agent skills.** The instructions agents need ship inside `cork` (see the [guide](docs/guide.md#skills)).
+- **One event log.** Every change is an event. Follow it, export it, and import it somewhere else.
 
-## Skills
+## Install
 
-Two skills are built into `cork`. Each one teaches an agent how to use Cork, and nothing else.
+Cork ships as a prebuilt binary for macOS (Apple silicon and Intel) and Linux (x86-64 and ARM64). You don't need Rust or a compiler.
 
-| Skill | For |
-| --- | --- |
-| `worker` | Agents that do a task: the commands, the trail to leave, how a run ends. |
-| `lead` | Whichever tool leads: plan, post, follow, answer, report. |
-
-There is one way to get each of them:
+**Install script (recommended):**
 
 ```bash
-cork skill list                 # list them
-cork skill show worker          # print one
-cork skill install lead         # save one where Claude Code finds it
+curl -LsSf https://github.com/cjerochim/cork/releases/latest/download/cork-cli-installer.sh | sh
+cork -v
 ```
 
-A running board also serves them at `/skills/<name>` and `/llms.txt`. In a team, every worker receives the worker skill as `$CORK_SKILL`.
+It downloads the right binary for your machine, checks its checksum, and puts `cork` in `~/.local/bin`, adding that to your `PATH` if needed.
 
-## How output reads
+**Download it yourself:** every [release](https://github.com/cjerochim/cork/releases) has a `.tar.xz` archive for each platform, such as `cork-cli-aarch64-apple-darwin.tar.xz`, with `sha256` checksums. Unpack it and put `cork` anywhere on your `PATH`.
 
-Plain output is for reading; `--json` is for machines and has every detail. Each command leads with one line: `✓` worked, `!` a warning, `✗` failed, `●` running, `○` not running. Facts follow with their labels lined up, lists are small tables, and anything left running says how to watch and stop it. Errors and warnings say what happened, then what to do, on the next line. Scripts read ids and states from `--json`, never from the text, which may change. Colour and progress show only in a terminal, so logs and tools get plain lines.
+**From source, for Rust users:** `cargo install --git https://github.com/cjerochim/cork cork-cli --locked`. This compiles Cork on your machine, so it is slower and needs [Rust](https://rustup.rs) and a C compiler.
+
+The product is Cork and the command is always `cork`. Download files are named `cork-cli` because that is the package name: `cork` is already taken on crates.io and npm. npm (`npm i -g cork-cli`) and crates.io (`cargo install cork-cli`) are coming next. See [docs/releasing.md](docs/releasing.md) for how releases are made.
 
 ## Commands at a glance
 
@@ -161,6 +153,7 @@ Run `cork <command> --help` for the details.
 
 | Doc | What's in it |
 | --- | --- |
+| [docs/guide.md](docs/guide.md) | Projects, settings, teams, leading, skills and output in detail. |
 | [HANDOFF.md](HANDOFF.md) | The full design spec. |
 | [docs/fleets.md](docs/fleets.md) | Worker fleets, pools and keywords. |
 | [docs/observability.md](docs/observability.md) | Usage, cost, `cork board stats` and `/metrics`. |
@@ -170,7 +163,7 @@ Run `cork <command> --help` for the details.
 
 ## Status
 
-Cork is early (0.x). Releases are built by CI and published on GitHub. The core board, task dependencies, worker fleets, cost tracking, channel wildcards, the web board and the built-in skills are all built. Still to come: server mode for teams and OpenTelemetry tracing.
+Cork is early (0.x). Releases are built by CI and published on GitHub. The board, task dependencies, teams, cost tracking, channel wildcards, the web board and the built-in skills are built. Still to come on the web board: Find, the Workers page and acting from the board (answer, retry, cancel). Later: server mode for teams and OpenTelemetry tracing.
 
 ## License
 
