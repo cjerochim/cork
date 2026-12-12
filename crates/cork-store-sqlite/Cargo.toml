@@ -8,8 +8,8 @@ repository.workspace = true
 
 [dependencies]
 async-trait = "0.1"
-cork-core = { path = "../cork-core", version = "0.7.0" }
-cork-store = { path = "../cork-store", version = "0.7.0" }
+cork-core = { path = "../cork-core", version = "0.8.0" }
+cork-store = { path = "../cork-store", version = "0.8.0" }
 rusqlite = { version = "0.43", features = ["bundled", "functions"] }
 serde = "1"
 serde_json = "1"
