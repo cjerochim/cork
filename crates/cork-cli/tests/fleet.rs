@@ -957,6 +957,7 @@ fn the_fleet_posts_its_pools_so_the_board_knows_them_before_any_task() {
     assert_eq!(r["up"], true);
     assert_eq!(r["pools"][0]["name"], "p");
     assert_eq!(r["pools"][0]["model"], "haiku");
+    assert_eq!(r["pools"][0]["tier"], 1, "the board reads each pool's tier");
     assert_eq!(
         r["pools"][0]["workers"],
         serde_json::json!(["r-p-1", "r-p-2"])

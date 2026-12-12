@@ -82,7 +82,7 @@ function card(c) {
 </a>`;
 }
 
-// The task id as a chip: shows the short id (or the full one in the panel)
+// The task id as a chip: shows the short id
 // and copies the full id, ready for `cork task cancel <id>`.
 function idChip(id, label) {
   return `<button class="id-chip mono" data-act="copy" data-id="${h(id)}" type="button" title="Copy ${h(id)}" aria-label="Copy task id ${h(id)}"><span class="id-text">${h(label)}</span><span class="id-ic id-copy">${line('copy', 11)}</span><span class="id-ic id-done">${line('check', 11)}</span></button>`;
@@ -222,7 +222,7 @@ function workersCard(m) {
   <span class="bzs">${r.squares.map((q) => q
     ? `<span class="bz l${q.level}" title="${h(r.model)} · ${clockH(q.from)}–${clockH(q.from + 7_200_000)} · ${pct(q.share)} busy · ${plural(q.tasks, 'task')}"></span>`
     : '<span class="bz off"></span>').join('')}</span><span class="pct num">${pct(r.share)}</span></div>`).join('');
-  return card5('Workers', `<span class="sub">${pct(w.share)} busy today</span><span class="grow"></span><a class="link" href="${m.href({ place: 'workers' })}">Open ${out('chev', 12)}</a>`,
+  return card5('Workers', `<span class="sub">${pct(w.share)} busy today</span><span class="grow"></span><a class="link" href="${m.href({ place: 'workers', project: m.scope.project })}">Open ${out('chev', 12)}</a>`,
     `<div class="strip-axis"><span></span><span class="ends"><span>12am</span><span>now</span></span></div>${rows}`);
 }
 
@@ -419,6 +419,41 @@ function renderFind(m) {
   input.setAttribute('aria-activedescendant', sel ? sel.id : '');
 }
 
+// ---- Workers (27.8) ----
+
+const STATUS_WORDS = { working: 'Working', hold: 'On hold', idle: 'Idle', off: 'Offline' };
+function strip(squares, label) {
+  return `<span class="bzs">${squares.map((q) => q
+    ? `<span class="bz l${q.level}" title="${h(label)} · ${clockH(q.from)}–${clockH(q.from + 7_200_000)} · ${pct(q.share)} busy${q.tasks != null ? ` · ${plural(q.tasks, 'task')}` : ''}"></span>`
+    : '<span class="bz off"></span>').join('')}</span>`;
+}
+
+function workersView(m) {
+  const w = m.workersPage;
+  const head = `<header class="ch-head"><div class="ch-title"><div><h1>Workers</h1><p>${w.project ? `In ${h(w.project)}` : 'Every worker on this machine'}</p></div><span class="grow"></span>
+  <span class="sub num"><b>${w.working} of ${w.total}</b> working</span><span class="sub">· ${pct(w.share)} busy, last 24h</span></div></header>`;
+  if (!w.rows.length) {
+    return `${head}<div class="wk-page"><p class="ov-empty">No workers yet. Start a team with <code>cork team up</code> in a project's folder.</p></div>`;
+  }
+  const models = w.models.map((r) => `<div class="strip-row"><span class="model">${h(r.model)}${r.tier ? `<span class="tier">tier ${r.tier}</span>` : ''}</span>
+  ${strip(r.squares, `${r.model}${r.tier ? ` · tier ${r.tier}` : ''}`)}<span class="pct num">${pct(r.share)}</span></div>`).join('');
+  const sug = w.suggestion ? `<div class="wk-sug"><span class="dot-red"></span><span class="grow">${h(w.suggestion.text)}</span>
+  <code class="cmd">${h(w.suggestion.command)}</code><button class="id-chip" data-act="copy" data-id="${h(w.suggestion.command.split('  #')[0])}" type="button" title="Copy the command"><span class="id-text">Copy</span><span class="id-ic id-copy">${line('copy', 11)}</span><span class="id-ic id-done">${line('check', 11)}</span></button></div>` : '';
+  const rows = w.rows.map((r) => `<div class="wrow ${r.status}">
+  <span class="wc-name">${avatar(r.name)}<span>${h(r.name)}</span></span>
+  <span class="wc-model">${r.model ? h(r.model) : '<span class="muted">–</span>'}</span>
+  <span class="wc-status"><span class="st st-${r.status}"></span>${STATUS_WORDS[r.status]}</span>
+  <span class="wc-on">${r.task ? `<a href="#/t/${encodeURIComponent(r.task.id)}">${icon(r.task.state)}<span>${h(r.task.title)}</span></a>` : '<span class="muted">–</span>'}</span>
+  <span class="wc-strip">${strip(r.squares, r.name)}</span>
+  <span class="wc-done num">${r.done}</span>
+  <span class="wc-cost num">${money(r.cost)}</span></div>`).join('');
+  return `${head}<div class="wk-page">
+<section class="ov-card"><div class="ov-card-head"><h2>By model</h2><span class="sub">last 24 hours, a square per 2 hours</span></div>
+<div class="strip-axis"><span></span><span class="ends"><span>${h(clockH(w.models[0]?.squares[0]?.from ?? m.now))}</span><span>now</span></span></div>${models}${sug}</section>
+<section class="wk-table"><div class="wrow whead"><span>Worker</span><span>Model</span><span>Status</span><span>Now on</span><span>Last 24h</span><span class="num">Done today</span><span class="num">Cost today</span></div>${rows}</section>
+</div>`;
+}
+
 function place(root) {
   for (const el of root.querySelectorAll('[data-col]')) if (el.parentElement.classList.contains('hm-months')) { el.style.gridColumn = `${el.dataset.col} / span 3`; el.style.gridRow = '1'; }
   for (const el of root.querySelectorAll('[data-weeks]')) el.style.setProperty('--weeks', el.dataset.weeks);
@@ -466,19 +501,6 @@ function kv(rows) {
 }
 
 
-function panel(m) {
-  const p = m.ui.panel;
-  const head = (label) => `<div class="p-head">${label}<button class="x" data-act="close" aria-label="Close">${line('x')}</button></div>`;
-  if (p.kind === 'workers') {
-    const busy = m.busy;
-    const rows = [...m.workers.values()].sort((a, b) => a.profile.localeCompare(b.profile))
-      .map((w) => `<div class="row">${avatar(w.profile)}${h(w.profile)}<span class="end">${h(w.pool || 'pool unknown')}${w.model ? ' · ' + h(w.model) : ''}${busy.has(w.profile) ? ' · busy' : ''}</span></div>`)
-      .join('');
-    return `${head('Workers')}<h2>Workers seen</h2><div class="list">${rows || '<p class="muted">None yet.</p>'}</div>`;
-  }
-  return '';
-}
-
 // Cards that moved slide to their new place. Only in-between frames: what
 // the page shows is already final.
 function rects(root) {
@@ -510,7 +532,9 @@ export function render(m) {
   const v = m.view || 'board';
   for (const k of ['overview', 'feed', 'list', 'timeline']) board.classList.toggle(`as-${k}`, v === k);
   board.classList.toggle('as-task', m.place.place === 'task');
+  board.classList.toggle('as-workers', m.place.place === 'workers');
   const html = m.place.place === 'task' ? taskView(m)
+    : m.place.place === 'workers' ? workersView(m)
     : v === 'overview' ? overviewView(m)
     : channelHead(m) + `<div class="ch-body">${v === 'feed' ? feedView(m)
       : v === 'list' ? listView(m)
@@ -535,9 +559,6 @@ export function render(m) {
     }
   }
   renderFind(m);
-  const pan = $('panel');
-  pan.hidden = !m.ui.panel;
-  if (m.ui.panel) set('panel', panel(m));
 }
 
 // Only touch a region when its HTML changed, so an open menu or a hover
@@ -614,8 +635,8 @@ export function bind(dispatch) {
       return;
     }
     const finding = !$('find-modal').hidden;
-    if (ev.key === 'Escape') { dispatch({ type: finding ? 'find-close' : 'close' }); return; }
     if (!finding) return;
+    if (ev.key === 'Escape') { dispatch({ type: 'find-close' }); return; }
     if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
       ev.preventDefault();
       dispatch({ type: 'find-move', page: ev.key === 'ArrowDown' ? 1 : -1 });

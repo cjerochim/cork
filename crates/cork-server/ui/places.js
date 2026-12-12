@@ -12,7 +12,7 @@ const NEEDS = (t) => t.state === 'blocked' || t.state === 'failed';
 // All projects, so an old or mistyped link still opens the board.
 export function parse(hash) {
   const raw = String(hash || '').replace(/^#/, '');
-  const [path] = raw.split('?');
+  const [path, query = ''] = raw.split('?');
   const parts = path.split('/').filter(Boolean).map((p) => {
     try { return decodeURIComponent(p); } catch { return p; }
   });
@@ -20,7 +20,10 @@ export function parse(hash) {
   if (kind === 'p' && rest.length === 1) return { place: 'project', project: rest[0] };
   if (kind === 'c' && rest.length >= 2) return { place: 'channel', project: rest[0], channel: rest.join('/') };
   if (kind === 't' && rest.length === 1) return { place: 'task', id: rest[0] };
-  if (kind === 'workers' && rest.length === 0) return { place: 'workers' };
+  if (kind === 'workers' && rest.length === 0) {
+    const project = new URLSearchParams(query).get('project');
+    return project ? { place: 'workers', project } : { place: 'workers' };
+  }
   return { place: 'all' };
 }
 
@@ -31,7 +34,7 @@ export function href(p) {
     case 'project': return `#/p/${enc(p.project)}`;
     case 'channel': return `#/c/${enc(p.channel)}`;
     case 'task': return `#/t/${enc(p.id)}`;
-    case 'workers': return '#/workers';
+    case 'workers': return p.project ? `#/workers?project=${encodeURIComponent(p.project)}` : '#/workers';
     default: return '#/';
   }
 }
@@ -92,7 +95,7 @@ export function workersBusy(s) {
 // place has its own page (27.13): a project or channel scopes the views,
 // and a task opens over its channel.
 export function scope(s, p) {
-  if (p.place === 'project') return { project: p.project, channel: null };
+  if (p.place === 'project' || p.place === 'workers') return { project: p.project || null, channel: null };
   if (p.place === 'channel') return { project: p.project, channel: p.channel };
   if (p.place === 'task') {
     const t = s.tasks.get(p.id);

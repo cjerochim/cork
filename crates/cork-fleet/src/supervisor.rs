@@ -1131,6 +1131,7 @@ fn roster(st: &State, up: bool) -> Value {
             json!({
                 "name": n,
                 "model": p.spec.model.name,
+                "tier": p.spec.model.tier,
                 "select": p.spec.select.to_param(),
                 "workers": if up { p.live().map(|w| w.profile.clone()).collect::<Vec<_>>() } else { vec![] },
                 "paused": p.paused.is_some(),

@@ -7,6 +7,7 @@ import { feed } from './feed.js';
 import { parse, href, tree, needsYou, workersBusy, scope, crumbs } from './places.js';
 import { overview } from './overview.js';
 import { taskPage } from './task.js';
+import { workersPage } from './workers.js';
 import { search, quickCounts } from './find.js';
 import { render, gate, bind } from './render.js';
 
@@ -154,22 +155,19 @@ function model() {
   const t = now();
   const here = scope(s, ui.place);
   const p = ui.place.place;
-  const overviewPlace = p === 'all' || p === 'project' || p === 'workers';
-  const v = p === 'task' ? null : overviewPlace ? ui.oview : ui.view;
+  const overviewPlace = p === 'all' || p === 'project';
+  const v = p === 'task' || p === 'workers' ? null : overviewPlace ? ui.oview : ui.view;
   const view = { now: t, dayStart: startOfDay(t), channel: here.channel, project: here.project, sort: ui.sort, span: ui.span, quick: ui.quick };
-  const busy = new Set();
-  for (const x of s.tasks.values()) if (x.state === 'claimed' && x.claim) busy.add(x.claim.profile);
   const dark = ui.theme ? ui.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
-  // Until Workers has its own page (27.13), it opens as the panel.
-  const panel = p === 'workers' ? { kind: 'workers' } : null;
   return {
-    ui: { ...ui, panel }, now: t, dark, live, liveText,
+    ui, now: t, dark, live, liveText,
     place: ui.place, scope: here, href, view: v, overviewPlace,
     cost: cost(here.project, here.channel),
     overview: v === 'overview' ? overview(s, here.project, t) : null,
     channelHead: v && v !== 'overview' ? channelHead(here, t) : null,
     quick: v && v !== 'overview' ? quick(s, view) : [],
     taskPage: p === 'task' ? taskPage(s, ui.place.id, t) : null,
+    workersPage: p === 'workers' ? workersPage(s, ui.place.project || null, t) : null,
     find: ui.find ? findModel(t) : null,
     tree: tree(s), needsYou: needsYou(s), workersBusy: workersBusy(s), crumbs: crumbs(s, ui.place),
     board: who?.board,
@@ -179,8 +177,6 @@ function model() {
     timeline: v === 'timeline' ? timeline(s, view) : null,
     spans: SPANS,
     feed: v === 'feed' ? feed(s, view) : null,
-    workers: s.workers,
-    busy,
     task: (id) => s.tasks.get(id),
     card: (x) => card(s, x, t),
     short,
@@ -202,12 +198,6 @@ function dispatch(a) {
   switch (a.type) {
     // Places change only through the address, so back and reload agree.
     case 'open': location.hash = href({ place: 'task', id: a.id }); return;
-    case 'close': {
-      if (ui.place.place !== 'task' && ui.place.place !== 'workers') return;
-      const { project, channel } = scope(s, ui.place);
-      location.hash = href(channel ? { place: 'channel', project, channel } : { place: 'all' });
-      return;
-    }
     case 'route': {
       const next = parse(location.hash);
       // A new place starts unfiltered; opening a task keeps the pills of its channel.
@@ -237,7 +227,7 @@ function dispatch(a) {
     case 'show-all': ui = { ...ui, showAll: !ui.showAll }; break;
     case 'feature-channel': ui = { ...ui, featureChannel: a.value }; break;
     case 'view':
-      if (a.page === 'overview' || (a.page === 'feed' && ['all', 'project', 'workers'].includes(ui.place.place))) {
+      if (a.page === 'overview' || (a.page === 'feed' && ['all', 'project'].includes(ui.place.place))) {
         ui = { ...ui, oview: a.page };
         remember('cork.oview', a.page === 'overview' ? null : a.page);
       } else {

@@ -80,6 +80,11 @@ const FILES: &[(&str, &str, &[u8])] = &[
         include_bytes!("../ui/find.js"),
     ),
     (
+        "workers.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../ui/workers.js"),
+    ),
+    (
         "icon.svg",
         "image/svg+xml",
         include_bytes!("../ui/icon.svg"),

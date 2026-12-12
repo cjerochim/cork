@@ -22,6 +22,7 @@ test('every place survives a round trip through its address', () => {
     { place: 'channel', project: 'shop', channel: 'shop/work/ui' },
     { place: 'task', id: '01M8GQPQX8V97SVCTEYAA8YF61' },
     { place: 'workers' },
+    { place: 'workers', project: 'shop' },
   ]) assert.deepEqual(parse(href(p)), p);
 });
 
