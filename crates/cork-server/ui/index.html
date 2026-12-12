@@ -13,7 +13,7 @@
 <div class="app" id="app">
   <aside class="side" aria-label="Places">
     <div class="brand"><span class="logo" aria-hidden="true" id="logo"></span><span class="name" id="board-name">cork</span></div>
-    <button class="find" id="find" disabled title="Find arrives in a later version"><span id="find-icon"></span><span class="grow">Find a task</span><kbd>⌘K</kbd></button>
+    <button class="find" id="find" data-act="find-open" title="Find a task (⌘K)"><span id="find-icon"></span><span class="grow">Find a task</span><kbd>⌘K</kbd></button>
     <nav class="menu" id="menu"></nav>
     <div class="cap">Projects</div>
     <nav class="tree" id="tree"></nav>
@@ -30,6 +30,14 @@
   </main>
   <aside class="panel" id="panel" hidden aria-label="Details"></aside>
 </div>
+</div>
+<div class="find-back" id="find-modal" hidden data-act="find-close">
+  <div class="find-box" role="dialog" aria-modal="true" aria-label="Find a task">
+    <div class="find-in"><span id="find-icon2"></span><input id="find-input" type="text" autocomplete="off" spellcheck="false" placeholder="Find a task by title, id or brief…" aria-label="Find a task" aria-controls="find-results"><kbd>Esc</kbd></div>
+    <div class="find-pills" id="find-pills"></div>
+    <div class="find-results" id="find-results" role="listbox" aria-label="Results"></div>
+    <div class="find-foot" id="find-foot"></div>
+  </div>
 </div>
 <div class="gate" id="gate" hidden>
   <div class="gate-card">
