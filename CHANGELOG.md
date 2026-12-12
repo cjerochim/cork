@@ -5,6 +5,13 @@ All notable changes to Cork are listed here. The format follows [Keep a Changelo
 New sections are written by release-plz from commit prefixes (`feat:`, `fix:` and so on) and can be edited in the release pull request before it merges. See [docs/releasing.md](docs/releasing.md).
 
 ## [Unreleased]
+## [0.8.0](https://github.com/cjerochim/cork/compare/v0.7.0...v0.8.0) - 2026-12-12
+
+### Added
+
+- *(board)* answer, note, retry and cancel from the page
+- *(board)* Workers page, with each pool's tier in the roster
+
 ## [0.7.0](https://github.com/cjerochim/cork/compare/v0.6.0...v0.7.0) - 2026-12-12
 
 ### Added
