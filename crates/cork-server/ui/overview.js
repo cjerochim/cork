@@ -5,7 +5,7 @@
 import { projectOf } from './columns.js';
 
 export const DAY = 86_400_000;
-const SLOT = 2 * 3_600_000; // one square of a busy strip
+export const SLOT = 2 * 3_600_000; // one square of a busy strip
 
 const OPEN = (t) => !['completed', 'failed', 'canceled'].includes(t.state);
 const isTask = (t) => !!t.created_position;
@@ -133,8 +133,7 @@ export function forYou(tasks) {
 // local midnight, shaded by the share of worker time spent on a task
 // (27.8). Squares after now are null. The workers of a model are the ones
 // the running teams list, else the ones seen with that model today.
-export function busy(s, tasks, now) {
-  const start = midnight(now);
+export function busy(s, tasks, now, start = midnight(now)) {
   const slots = 12;
   const models = new Map();
   const model = (profile) => s.workers.get(profile)?.model || 'other';

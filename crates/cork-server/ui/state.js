@@ -6,7 +6,7 @@ export function empty() {
   return {
     head: 0,
     tasks: new Map(), // id -> task
-    workers: new Map(), // profile -> { profile, pool, model, seen_at }
+    workers: new Map(), // profile -> { profile, pool, model, tier, project, seen_at, costs: [{ at, cost }] }
     fleets: new Map(), // fleet name -> { up, at, project, team, pools: [{ name, model, workers, paused }] }
     titles: new Map(), // thread id -> first line of its root message
     briefs: new Map(), // thread id -> the root message in full (a task's prompt)
@@ -246,6 +246,7 @@ function message(s, e) {
   const p = u.profile || (m.actor && m.actor.profile);
   if (p) {
     const w = seen(s, p, e.at);
+    if (typeof u.cost_usd === 'number') w.costs.push({ at: e.at, cost: u.cost_usd });
     if (u.pool) w.pool = u.pool;
     if (u.model) w.model = u.model;
   }
@@ -256,7 +257,8 @@ function message(s, e) {
 // shows as available while its fleet is up, idle or not.
 function roster(s, r, at) {
   const pools = (r.pools || []).map((p) => ({
-    name: String(p.name), model: p.model || null, workers: (p.workers || []).map(String), paused: !!p.paused,
+    name: String(p.name), model: p.model || null, tier: Number.isInteger(p.tier) ? p.tier : null,
+    workers: (p.workers || []).map(String), paused: !!p.paused,
   }));
   // A team's roster names its project and team (HANDOFF 24.10).
   s.fleets.set(r.fleet, { up: r.up === true, at, project: r.project || null, team: r.team || null, pools });
@@ -266,6 +268,8 @@ function roster(s, r, at) {
       const w = seen(s, profile, at);
       w.pool = p.name;
       if (p.model) w.model = p.model;
+      if (p.tier) w.tier = p.tier;
+      if (r.project) w.project = r.project;
     }
   }
 }
@@ -274,7 +278,7 @@ function seen(s, profile, at) {
   if (!profile) return null;
   let w = s.workers.get(profile);
   if (!w) {
-    w = { profile, pool: null, model: null, seen_at: at };
+    w = { profile, pool: null, model: null, tier: null, project: null, seen_at: at, costs: [] };
     s.workers.set(profile, w);
   }
   w.seen_at = Math.max(w.seen_at, at);
