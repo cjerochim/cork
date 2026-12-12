@@ -385,6 +385,40 @@ function taskView(m) {
 </div>`;
 }
 
+// ---- Find (27.14): a modal over any page ----
+
+function findResults(m) {
+  const f = m.find;
+  if (!f.results.length) return `<div class="find-empty">${f.q || f.quick ? 'No tasks match' : 'No tasks yet'}</div>`;
+  return f.results.map((r, i) => {
+    const title = r.parts.map((p) => (p.hit ? `<mark>${h(p.text)}</mark>` : h(p.text))).join('');
+    const where = `${h(r.channel)}${r.feature ? ` › ${h(r.feature)}` : ''}`;
+    return `<a class="fr${i === f.sel ? ' on' : ''}" role="option" aria-selected="${i === f.sel}" id="fr-${i}" href="#/t/${encodeURIComponent(r.id)}">
+  <span class="mono fr-id">${h(r.short)}</span>${icon(r.state)}<span class="fr-title">${title}</span>
+  <span class="fr-where">${where}</span>${r.worker ? `<span class="wk">${avatar(r.worker)}${h(r.worker)}</span>` : ''}</a>`;
+  }).join('');
+}
+
+function renderFind(m) {
+  const modal = $('find-modal');
+  const was = !modal.hidden;
+  modal.hidden = !m.find;
+  if (!m.find) return;
+  const input = $('find-input');
+  if (!was) {
+    input.value = m.find.q;
+    set('find-icon2', out('search', 16));
+    requestAnimationFrame(() => input.focus());
+  }
+  set('find-pills', m.find.pills.map((q) => `<button class="pill${m.find.quick === q.key ? ' on' : ''}" data-act="find-quick" data-page="${q.key}">${h(q.label)}<span class="n">${q.count}</span></button>`).join(''));
+  set('find-results', findResults(m));
+  set('find-foot', `<span>${m.find.total > m.find.results.length ? `${m.find.results.length} of ${m.find.total}` : plural(m.find.total, 'task')}</span><span class="grow"></span>
+<span>Filters: <code>worker:</code> <code>feature:</code> <code>state:</code> <code>channel:</code> <code>tier:</code> <code>label:k=v</code></span><span>↑↓ to move · Enter to open</span>`);
+  const sel = document.getElementById(`fr-${m.find.sel}`);
+  sel?.scrollIntoView({ block: 'nearest' });
+  input.setAttribute('aria-activedescendant', sel ? sel.id : '');
+}
+
 function place(root) {
   for (const el of root.querySelectorAll('[data-col]')) if (el.parentElement.classList.contains('hm-months')) { el.style.gridColumn = `${el.dataset.col} / span 3`; el.style.gridRow = '1'; }
   for (const el of root.querySelectorAll('[data-weeks]')) el.style.setProperty('--weeks', el.dataset.weeks);
@@ -500,6 +534,7 @@ export function render(m) {
       }
     }
   }
+  renderFind(m);
   const pan = $('panel');
   pan.hidden = !m.ui.panel;
   if (m.ui.panel) set('panel', panel(m));
@@ -556,6 +591,8 @@ export function bind(dispatch) {
   document.addEventListener('click', (ev) => {
     const el = ev.target.closest('[data-act]');
     if (!el || el.tagName === 'SELECT') return;
+    // A click inside the Find box, outside its buttons, is not a click on the tint behind it.
+    if (el.id === 'find-modal' && ev.target !== el) return;
     if (el.dataset.act === 'copy') { copy(el); return; } // only the clipboard changes
     if (el.dataset.act === 'to-composer') { // only the scroll position changes
       $('composer')?.scrollIntoView({ behavior: still() ? 'auto' : 'smooth', block: 'center' });
@@ -569,7 +606,22 @@ export function bind(dispatch) {
     if (el) dispatch({ type: el.dataset.act, value: el.value || null });
   });
   $('theme').addEventListener('click', () => dispatch({ type: 'theme' }));
+  $('find-input').addEventListener('input', (ev) => dispatch({ type: 'find-q', value: ev.target.value }));
   document.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Escape') dispatch({ type: 'close' });
+    if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'k') {
+      ev.preventDefault();
+      dispatch({ type: 'find-open' });
+      return;
+    }
+    const finding = !$('find-modal').hidden;
+    if (ev.key === 'Escape') { dispatch({ type: finding ? 'find-close' : 'close' }); return; }
+    if (!finding) return;
+    if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+      ev.preventDefault();
+      dispatch({ type: 'find-move', page: ev.key === 'ArrowDown' ? 1 : -1 });
+    } else if (ev.key === 'Enter' && !ev.isComposing) {
+      ev.preventDefault();
+      dispatch({ type: 'find-go' });
+    }
   });
 }

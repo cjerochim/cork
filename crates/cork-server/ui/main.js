@@ -7,6 +7,7 @@ import { feed } from './feed.js';
 import { parse, href, tree, needsYou, workersBusy, scope, crumbs } from './places.js';
 import { overview } from './overview.js';
 import { taskPage } from './task.js';
+import { search, quickCounts } from './find.js';
 import { render, gate, bind } from './render.js';
 
 const API = '/v1';
@@ -140,6 +141,14 @@ function channelHead(here, t) {
   return { name, summary: bits.join(' · '), done, total: open + failed + done, cost: cost(here.project, here.channel) };
 }
 
+// What the Find modal shows (27.14).
+let found = { results: [] };
+function findModel(t) {
+  const view = { q: ui.find.q, quick: ui.find.quick, me: who?.person, now: t };
+  found = search(s, view);
+  return { ...ui.find, ...found, sel: Math.min(ui.find.sel, Math.max(0, found.results.length - 1)), pills: quickCounts(s, view) };
+}
+
 // The view model: everything render() draws, derived from state and ui.
 function model() {
   const t = now();
@@ -161,6 +170,7 @@ function model() {
     channelHead: v && v !== 'overview' ? channelHead(here, t) : null,
     quick: v && v !== 'overview' ? quick(s, view) : [],
     taskPage: p === 'task' ? taskPage(s, ui.place.id, t) : null,
+    find: ui.find ? findModel(t) : null,
     tree: tree(s), needsYou: needsYou(s), workersBusy: workersBusy(s), crumbs: crumbs(s, ui.place),
     board: who?.board,
     columns: v === 'board' ? columns(s, view) : [],
@@ -202,10 +212,27 @@ function dispatch(a) {
       const next = parse(location.hash);
       // A new place starts unfiltered; opening a task keeps the pills of its channel.
       const keep = next.place === 'task' || ui.place.place === 'task';
-      ui = { ...ui, place: next, showAll: false, featureChannel: null, fullBrief: false, quick: keep ? ui.quick : null };
+      ui = { ...ui, place: next, find: null, showAll: false, featureChannel: null, fullBrief: false, quick: keep ? ui.quick : null };
       break;
     }
     case 'quick': ui = { ...ui, quick: a.page || null }; break;
+    case 'find-open': ui = { ...ui, find: ui.find || { q: '', quick: null, sel: 0 } }; break;
+    case 'find-close': ui = { ...ui, find: null }; break;
+    case 'find-q': if (ui.find) ui = { ...ui, find: { ...ui.find, q: a.value || '', sel: 0 } }; break;
+    case 'find-quick': if (ui.find) ui = { ...ui, find: { ...ui.find, quick: ui.find.quick === a.page ? null : a.page, sel: 0 } }; break;
+    case 'find-move': {
+      if (!ui.find) return;
+      const n = found.results.length;
+      ui = { ...ui, find: { ...ui.find, sel: n ? (ui.find.sel + Number(a.page) + n) % n : 0 } };
+      break;
+    }
+    case 'find-go': {
+      const r = found.results[Math.min(ui.find?.sel ?? 0, found.results.length - 1)];
+      if (!r) return;
+      ui = { ...ui, find: null };
+      location.hash = href({ place: 'task', id: r.id });
+      break;
+    }
     case 'brief': ui = { ...ui, fullBrief: !ui.fullBrief }; break;
     case 'show-all': ui = { ...ui, showAll: !ui.showAll }; break;
     case 'feature-channel': ui = { ...ui, featureChannel: a.value }; break;
